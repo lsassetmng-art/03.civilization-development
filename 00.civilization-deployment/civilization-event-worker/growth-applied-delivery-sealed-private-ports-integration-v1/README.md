@@ -1,0 +1,3 @@
+# R124-D4 R37B private SQL/TLS isolated integration v1
+
+Test-only package. Derives a new AWS isolated PG17.11 runner from exact R36, R37B storage migration and persisted private ports v1. The previous runners and deployment packages are not modified. Installs the exact three private-port SQL files in the disposable cluster, checks denied/rollback/approved installation, verifies all four dedicated loopback TLS ports, stored-review read, subject checks and access denial, and compares evidence/catalogs after restart. No authorized review/approval write, real Auth, real-day seal, production role grants, consumption, clearance, dispatch, or UI test. `RELEASE_GATE=HOLD`.
