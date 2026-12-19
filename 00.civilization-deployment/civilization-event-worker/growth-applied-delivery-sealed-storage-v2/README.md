@@ -1,0 +1,5 @@
+# R124-D4 R37B sealed storage migration v2
+
+Owner-only storage migration and isolated PG17.11 regression, not an application write port. R35 old functions, tables, history, RLS, ACLs and R36 unsealed service retained. No production execution, new grant, real seal, real Auth, consumption, terminal result, clearance, dispatch resume or day close. `RELEASE_GATE=HOLD`.
+
+`sealed-storage-migration.sql` is the migration. `storage-fixture.test.mjs` and `run-storage-fixture.sh` are disposable PG fixture tests. `derive-runner.cjs` derives a new test runner from exact R36 (SHA256 f0246befea1e2aaabd13cc677c09a095ed3a7ab9eeb2627f7fee1f5fae1e56a9) and exact R37BC package. The R36 original is not overwritten or published by this package. The test-only fixture uses generated signing keys and direct owner writes after independent byte verification; never use it as a production service. For the official operational migration, a separately approved deployment gate and dedicated runtime ports are still required.
