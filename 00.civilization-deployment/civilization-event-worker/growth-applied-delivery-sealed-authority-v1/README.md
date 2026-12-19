@@ -1,0 +1,3 @@
+# R124-D4 R37B sealed authority transaction service v1
+
+`sealed-authority-service.mjs` implements private orchestration of sealed review and independent approval. It consumes the pinned sibling byte-contract package and trusted operation-specific ports. `sealed-authority-service.test.mjs` uses real generated Ed25519 signatures and simulated Auth/transaction ports; no real DB or Auth is accessed. Not a public endpoint or SQL/role migration. See the separately persisted R37B authority-service design for the port contract. No consumption, clearance, dispatch resume, day close, production wiring or release authorization. RELEASE_GATE=HOLD.
