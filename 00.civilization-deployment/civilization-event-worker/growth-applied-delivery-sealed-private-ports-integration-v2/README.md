@@ -1,0 +1,3 @@
+# R124-D4 R37B private SQL/TLS isolated integration v2
+
+R1 failed with R37B_STORAGE_DRIFT in sealed-write.sql. The only change to writer SQL is the incorrect approval trigger body MD5 literal. sealed-write-r2.sql supersedes the uninstalled R1 writer SQL for future installation; R1 is retained as historical evidence, never installed by R2. Original authority SQLs and TLS adapter remain pinned. verify-storage-pins.cjs verifies all five writer body pins against the exact original sources before deriving the isolated runner. The runtime guard is retained. No production deployment or actual authorization. RELEASE_GATE=HOLD.
