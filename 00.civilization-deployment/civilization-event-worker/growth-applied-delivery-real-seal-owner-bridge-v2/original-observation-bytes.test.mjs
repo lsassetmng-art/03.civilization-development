@@ -1,0 +1,14 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {exactOriginalObservationBytes} from './original-observation-bytes.mjs';
+const sha=x=>createHash('sha256').update(x).digest('hex');
+const actual=process.env.R37O_ACTUAL_CANONICAL_MODULE;
+const canonicalize=actual?(await import(actual)).canonicalize:(x=>JSON.stringify(Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:a>b?1:0))));
+const evidence=Object.freeze({contract:'growth-original-signature-observation-v1',world:'business',event_id:'12345678-1234-1234-1234-123456789abc',wire_sha256:'a'.repeat(64),source_observation_sha256:'b'.repeat(64),outbox_sha256:'c'.repeat(64),journal_sha256:'d'.repeat(64),key_id:'fixture-key',key_spki_sha256:'e'.repeat(64),message_sha256:'f'.repeat(64),signature_sha256:'0'.repeat(64),signature_reverified:true,seal_verified:false,terminal:false,clearance:false});
+const canonical=canonicalize(evidence),original=Object.freeze({evidence,observation_sha256:sha(canonical)});
+test('canonical observation reproduces original digest',()=>{assert.equal(exactOriginalObservationBytes(original,canonicalize),canonical);assert.deepEqual(JSON.parse(canonical),evidence)});
+test('R1 ordinary stringify does not reproduce canonical digest',()=>{assert.notEqual(JSON.stringify(evidence),canonical);assert.notEqual(sha(JSON.stringify(evidence)),original.observation_sha256);assert.throws(()=>exactOriginalObservationBytes(original,JSON.stringify),/R37O_ORIGINAL_CANONICAL_DIGEST/)});
+test('digest mismatch fails closed',()=>assert.throws(()=>exactOriginalObservationBytes({...original,observation_sha256:'1'.repeat(64)},canonicalize),/R37O_ORIGINAL_CANONICAL_DIGEST/));
+test('canonical output not string fails closed',()=>assert.throws(()=>exactOriginalObservationBytes(original,()=>Buffer.from(canonical)),/R37O_ORIGINAL_CANONICAL_BYTES/));
+test('missing function fails closed',()=>assert.throws(()=>exactOriginalObservationBytes(original,null),/R37O_ORIGINAL_OBSERVATION_SHAPE/));
