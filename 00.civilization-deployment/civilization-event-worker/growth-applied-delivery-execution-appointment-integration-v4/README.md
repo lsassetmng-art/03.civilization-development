@@ -1,0 +1,3 @@
+# R37C V4 appointment storage — isolated PG17 integration R1
+
+Test-only package for the exact previously persisted V4 storage migration. It derives a disposable R36 runner, verifies materialization hashes, executes the existing regressions, captures the existing synthetic HTTPS grantor verification result privately, and tests owner-only V4 storage in the isolated cluster. No production access, service grants, new runtime roles, approval consumption, or clearance. The grantor claims file stays in the isolated work directory and is never copied to evidence publication. The derived runner requires the previously downloaded, exact R36 script. RELEASE_GATE=HOLD.
