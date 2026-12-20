@@ -1,0 +1,54 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,randomUUID,sign,createHash} from 'node:crypto';
+import {fingerprint} from '../growth-applied-delivery-sealed-contract-v1/applied-approval.mjs';
+import {appointmentBytes,verifyAppointmentEnvelope,newRoles,nextStages,operationBytes,verifyNormalOperation,verifyRecoveryGrant,verifyRecoveryOperation} from './execution-authority.mjs';
+const now=1800000000, deployment='r37c-test', h=x=>createHash('sha256').update(x).digest('hex');
+const keys=Array.from({length:6},()=>generateKeyPairSync('ed25519'));
+const signed=(b,k,bytes)=>({body:b,signature:sign(null,bytes(b),keys[k].privateKey).toString('base64url')});
+const party=(n,s=false)=>({binding_id:randomUUID(),civilization_id:'C-'+n,persona_user_id:randomUUID(),appointment_id:randomUUID(),operation_key_sha256:fingerprint(keys[n].publicKey),...(s?{civilization_session_id:randomUUID(),persona_session_id:randomUUID()}:{})});
+const pref=(p,o)=>Object.fromEntries(Object.entries(o).map(([k,v])=>[p+'_'+k,v]));
+function ap(role=newRoles[0]){const a=party(0,true),s=party(1);return {version:'persona-admin-applied-delivery-execution-appointment-v4',deployment,key_sha256:fingerprint(keys[5].publicKey),event_id:randomUUID(),event_kind:'appoint',role_code:role,subject_binding_id:s.binding_id,subject_civilization_id:s.civilization_id,subject_persona_user_id:s.persona_user_id,actor_binding_id:a.binding_id,actor_civilization_id:a.civilization_id,actor_persona_user_id:a.persona_user_id,actor_civilization_session_id:a.civilization_session_id,actor_persona_session_id:a.persona_session_id,authorizing_event_id:a.appointment_id,revokes_event_id:null,approval_ref:randomUUID(),subject_operation_key_sha256:s.operation_key_sha256,issued_at:now-1,expires_at:now+120};}
+const va=(b,t=now,k=5)=>verifyAppointmentEnvelope(signed(b,5,appointmentBytes),{deployment,publicKey:keys[k].publicKey},t);
+function fixture(state='no_intent_observed_hold',recovery=false){const stage=nextStages[state], unsigned=stage?.startsWith('attest_');const target={deployment,intent_id:randomUUID(),approval_id:randomUUID(),decision_id:randomUUID(),review_id:randomUUID(),round_id:randomUUID(),world:'business',event_id:randomUUID(),wire_sha256:h('wire'),utc_day:'2026-12-19',source_position:1,approval_signed_sha256:h('approval'),review_receipt_sha256:h('review'),seal_validation_sha256:h('seal'),source_observation_sha256:h('source'),receiver_observation_sha256:h('receiver'),stage,observed_state:state,prior_row_sha256:stage==='consume_intent'?null:h('row'),prior_signed_sha256:stage==='consume_intent'||unsigned?null:h('signed'),reobservation_sha256:h('reobs')};const parties={reviewer:party(0),approver:party(1),consumer:party(2,!recovery)};if(recovery){parties.recovery_authorizer=party(3,true);parties.recovery_executor=party(4,true);}return {target,parties,approval_expires_at:recovery?now-500:now+60,observed_at:now-2};}
+const bs=(kind,b,n)=>signed(b,n,x=>operationBytes(kind,x));
+function normal(c){return {version:'persona-applied-delivery-consume-operation-v1',operation_id:randomUUID(),signing_key_sha256:c.parties.consumer.operation_key_sha256,...c.target,...pref('actor',c.parties.consumer),issued_at:now-1,expires_at:now+30};}
+const vn=(b,c,t=now,k=2)=>verifyNormalOperation(bs('normal',b,2),c,keys[k].publicKey,t);
+function recovery(c){const {civilization_session_id,persona_session_id,...exec}=c.parties.recovery_executor;const g={version:'persona-applied-delivery-recovery-grant-v1',grant_id:randomUUID(),signing_key_sha256:c.parties.recovery_authorizer.operation_key_sha256,...c.target,...pref('actor',c.parties.recovery_authorizer),...pref('executor',exec),issued_at:now-1,expires_at:now+60};const ge=bs('grant',g,3);const dig=createHash('sha256').update(operationBytes('grant',g)).update(Buffer.from(ge.signature,'base64url')).digest('hex');const e={version:'persona-applied-delivery-recovery-operation-v1',operation_id:randomUUID(),grant_id:g.grant_id,grant_signed_sha256:dig,signing_key_sha256:exec.operation_key_sha256,...c.target,...pref('actor',c.parties.recovery_executor),issued_at:now,expires_at:now+30};return {g,e};}
+const vr=(f,c,t=now)=>verifyRecoveryOperation(bs('grant',f.g,3),bs('execute',f.e,4),c,{authorizerPublicKey:keys[3].publicKey,executorPublicKey:keys[4].publicKey},t);
+const noWrite=r=>{for(const k of ['terminal','clearance','dispatch_resume','day_close','execution_authorized'])assert.equal(r[k],false);};
+for(const role of newRoles)test('appointment '+role,()=>{const b=ap(role),r=va(b);assert.equal(r.event.role_code,role);noWrite(r);});
+test('revoke binds target',()=>{const b={...ap(),event_kind:'revoke',revokes_event_id:randomUUID()};assert.equal(va(b).event.revokes_event_id,b.revokes_event_id);});
+for(const [name,patch] of Object.entries({legacy:{role_code:'applied_delivery_reviewer'},bootstrap:{event_kind:'bootstrap'},oldVersion:{version:'persona-admin-applied-delivery-appointment-v3'},expired:{expires_at:now},future:{issued_at:now+1},long:{expires_at:now+400},missingRevoke:{event_kind:'revoke'},invalidRevoke:{revokes_event_id:randomUUID()}}))test('appointment rejects '+name,()=>assert.throws(()=>va({...ap(),...patch})));
+test('appointment denies self by any identity',()=>{for(const k of ['binding_id','civilization_id','persona_user_id']){const b=ap();b['subject_'+k]=b['actor_'+k];assert.throws(()=>va(b));}});
+test('appointment denies wrong key',()=>assert.throws(()=>va(ap(),now,4)));
+test('appointment denies tamper',()=>{const e=signed(ap(),5,appointmentBytes);e.body.subject_operation_key_sha256=h('new');assert.throws(()=>verifyAppointmentEnvelope(e,{deployment,publicKey:keys[5].publicKey},now));});
+test('appointment rejects accessor without calling it',()=>{const b=ap();Object.defineProperty(b,'role_code',{get(){assert.fail('getter executed')}});assert.throws(()=>va(b),/SHAPE/);});
+for(const state of Object.keys(nextStages))test('normal stage '+state,()=>{const c=fixture(state);const r=vn(normal(c),c);assert.equal(r.stage,nextStages[state]);noWrite(r);});
+for(const state of Object.keys(nextStages).slice(1))test('recovery stage '+state,()=>{const c=fixture(state,true);const r=vr(recovery(c),c);assert.equal(r.stage,nextStages[state]);noWrite(r);});
+test('recovery never consumes intent',()=>{const c=fixture('no_intent_observed_hold',true);assert.throws(()=>recovery(c));});
+for(const state of ['unknown_hold','completion_evidence_observed_hold','bad'])test('no stage for '+state,()=>{const c=fixture();c.target.observed_state=state;assert.throws(()=>vn(normal(c),c));});
+test('normal approval expiry enforced',()=>{const c=fixture();c.approval_expires_at=now+5;assert.throws(()=>vn(normal(c),c));});
+test('operation expiry strict',()=>{const c=fixture();assert.throws(()=>vn({...normal(c),expires_at:now},c));});
+test('operation 120s max',()=>{const c=fixture();assert.throws(()=>vn({...normal(c),expires_at:now+121},c));});
+test('stale observation denied',()=>{const c=fixture();c.observed_at=now-121;assert.throws(()=>vn(normal(c),c));});
+test('future observation denied',()=>{const c=fixture();c.observed_at=now+1;assert.throws(()=>vn(normal(c),c));});
+test('normal wrong key denied',()=>{const c=fixture();assert.throws(()=>vn(normal(c),c,now,3));});
+test('normal actor sessions bound',()=>{const c=fixture();assert.throws(()=>vn({...normal(c),actor_persona_session_id:randomUUID()},c));});
+test('normal different target denied',()=>{const c=fixture();const b=normal(c);b.wire_sha256=h('other');assert.throws(()=>vn(b,c));});
+test('normal reobservation bound',()=>{const c=fixture();assert.throws(()=>vn({...normal(c),reobservation_sha256:h('other')},c));});
+test('unsigned row cannot have signed digest',()=>{const c=fixture('intent_committed_unsigned_hold');c.target.prior_signed_sha256=h('fake');assert.throws(()=>vn(normal(c),c));});
+test('signed row must have signed digest',()=>{const c=fixture('intent_observed_hold');c.target.prior_signed_sha256=null;assert.throws(()=>vn(normal(c),c));});
+test('absence must not contain row hash',()=>{const c=fixture();c.target.prior_row_sha256=h('fake');assert.throws(()=>vn(normal(c),c));});
+for(const field of ['binding_id','civilization_id','persona_user_id','appointment_id','operation_key_sha256'])test('five-way independence '+field,()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);c.parties.reviewer[field]=c.parties.recovery_executor[field];assert.throws(()=>vr(f,c));});
+test('grant digest bound',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);f.e.grant_signed_sha256=h('other');assert.throws(()=>vr(f,c));});
+test('grant ID bound',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);f.e.grant_id=randomUUID();assert.throws(()=>vr(f,c));});
+test('grant designates executor',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);f.g.executor_binding_id=randomUUID();assert.throws(()=>vr(f,c));});
+test('execution cannot extend grant',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);f.e.expires_at=now+61;assert.throws(()=>vr(f,c));});
+test('recovery stage bound',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);f.e.stage='write_completion';assert.throws(()=>vr(f,c));});
+test('role swap fails',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);assert.throws(()=>verifyRecoveryOperation(bs('grant',f.g,3),bs('execute',f.e,4),c,{authorizerPublicKey:keys[4].publicKey,executorPublicKey:keys[3].publicKey},now));});
+test('proxy rejected without ownKeys trap',()=>{const c=fixture(),b=new Proxy(normal(c),{ownKeys(){assert.fail('trap')}});assert.throws(()=>vn(b,c),/SHAPE/);});
+test('unknown state object not coerced',()=>{const c=fixture();c.target.observed_state={toString(){assert.fail('coercion')}};assert.throws(()=>vn(normal(c),c),/STAGE/);});
+test('recovery has distinct domain bytes',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);assert.notDeepEqual(operationBytes('grant',f.g),operationBytes('execute',f.e));});
+test('grant alone is evidence only',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);noWrite(verifyRecoveryGrant(bs('grant',f.g,3),c,keys[3].publicKey,now));});
+test('grant alone rejects wrong executor appointment',()=>{const c=fixture('intent_observed_hold',true),f=recovery(c);c.parties.recovery_executor.appointment_id=randomUUID();assert.throws(()=>verifyRecoveryGrant(bs('grant',f.g,3),c,keys[3].publicKey,now));});
