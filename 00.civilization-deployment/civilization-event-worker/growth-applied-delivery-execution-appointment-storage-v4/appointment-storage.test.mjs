@@ -1,0 +1,23 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,randomUUID,createHash,sign} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {appointmentBytes,appointmentKeys,newRoles} from '../growth-applied-delivery-execution-authority-v1/execution-authority.mjs';
+import {fingerprint} from '../growth-applied-delivery-sealed-contract-v1/applied-approval.mjs';
+import {prepareAppointmentStorageEvidence as prepare} from './appointment-storage.mjs';
+const now=1800000000, deployment='r37c-storage-test';
+const keys=Array.from({length:3},()=>generateKeyPairSync('ed25519'));
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const cfg={deployment,publicKey:keys[0].publicKey};
+function body(role=newRoles[0]) {return {version:'persona-admin-applied-delivery-execution-appointment-v4',deployment,key_sha256:fingerprint(keys[0].publicKey),event_id:randomUUID(),event_kind:'appoint',role_code:role,subject_binding_id:randomUUID(),subject_civilization_id:'fixture-subject',subject_persona_user_id:randomUUID(),actor_binding_id:randomUUID(),actor_civilization_id:'fixture-actor',actor_persona_user_id:randomUUID(),actor_civilization_session_id:randomUUID(),actor_persona_session_id:randomUUID(),authorizing_event_id:randomUUID(),revokes_event_id:null,approval_ref:randomUUID(),subject_operation_key_sha256:fingerprint(keys[1].publicKey),issued_at:now-1,expires_at:now+120};}
+const env=b=>({body:b,signature:sign(null,appointmentBytes(b),keys[0].privateKey).toString('base64url')});
+for(const role of newRoles)test('exact shared event and separate evidence: '+role,()=>{const b=body(role),e=env(b),v=prepare(e,cfg,now),raw=appointmentBytes(b),sig=Buffer.from(e.signature,'base64url');assert.equal(v.event.role_code,role);assert.equal(v.event.approval_sha256,sha(raw));assert.equal(v.event.evidence_sha256,sha(Buffer.concat([raw,sig])));assert.equal(v.canonical_bytes_hex,raw.toString('hex'));assert.equal(v.signature_hex,sig.toString('hex'));assert.equal(v.subject_operation_key_sha256,b.subject_operation_key_sha256);assert.equal(Object.keys(v.event).length,16);assert(!Object.hasOwn(v.event,'subject_operation_key_sha256'));assert.deepEqual(v.envelope,e);assert.equal(v.execution_authorized,false);});
+test('revocation preserves target',()=>{const b={...body(),event_kind:'revoke',revokes_event_id:randomUUID()};assert.equal(prepare(env(b),cfg,now).event.revokes_event_id,b.revokes_event_id);});
+test('tampered key denied',()=>{const e=env(body());e.body.subject_operation_key_sha256=fingerprint(keys[2].publicKey);assert.throws(()=>prepare(e,cfg,now));});
+test('expiry denied',()=>{const e=env(body());assert.throws(()=>prepare(e,cfg,now+120));});
+test('wrong deployment denied',()=>assert.throws(()=>prepare(env(body()),{...cfg,deployment:'wrong'},now)));
+test('wrong management key denied',()=>assert.throws(()=>prepare(env(body()),{...cfg,publicKey:keys[2].publicKey},now)));
+test('returned objects frozen, caller cannot change saved evidence',()=>{const e=env(body()),v=prepare(e,cfg,now);e.body.event_id=randomUUID();assert.notEqual(v.event.event_id,e.body.event_id);for(const p of [v,v.event,v.envelope,v.envelope.body])assert(Object.isFrozen(p));});
+const sql=readFileSync(new URL('./persona-execution-appointment-storage.sql',import.meta.url),'utf8');
+test('SQL vector field order equals executable signature contract',()=>{const m=sql.match(/IS DISTINCT FROM jsonb_build_array\((b->'[^']+'(?:,b->'[^']+')*)\)/);assert(m);assert.deepEqual([...m[1].matchAll(/b->'([^']+)'/g)].map(x=>x[1]),appointmentKeys);});
+test('SQL install has no new grant or security definer and preserves old writer',()=>{const executable=sql.split('\n').filter(x=>!x.trimStart().startsWith('--')).join('\n');assert(!/^\s*GRANT\b/im.test(executable));assert(!/SECURITY DEFINER/i.test(executable));assert(!/CREATE OR REPLACE/i.test(executable));assert.match(executable,/CREATE TRIGGER execution_appointment_v4_guard BEFORE INSERT/);assert.match(executable,/FORCE ROW LEVEL SECURITY/);});
