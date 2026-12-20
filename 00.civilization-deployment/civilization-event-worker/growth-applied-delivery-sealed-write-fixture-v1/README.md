@@ -1,0 +1,5 @@
+# R124-D4 sealed write integration fixture v1 (TEST ONLY)
+
+Builds a fresh isolated owner round and separate fixture review/approval signatures from exact owner-read bytes. Runs the existing Authority V2 services with four explicitly supplied ports, reads committed records through separately supplied owner readers and verifies all persisted fields. No production keys, credentials, endpoint discovery, authority issuance, SQL or retry. The caller must provide a disposable database, authentic fixture appointments and sessions, and read the owner bytes from the exact R37O verified clone. A service result or fixture test is not a production authorization or DB commit proof. Never wire this fixture into application routes.
+
+Unit tests use signed synthetic bytes and simulated ports. Actual PG17 authorized writes, isolated Auth HTTPS and real-seal combined integration remain separate tests. Any failure, including an owner read after a successful commit, stops the fixture; the caller must retain evidence and must not automatically invoke a new round.
