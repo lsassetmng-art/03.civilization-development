@@ -1,0 +1,3 @@
+# R37C V4 appointment SQL and TLS ports
+
+Persona prepare/execute and Civilization prepare/execute are fixed, separate port capabilities. Owner-installed SQL requires separately precreated empty NOLOGIN roles and an explicit installation gate. No login creation or membership assignment. Do not activate until key-registry ownership, authoritative reads, Auth wiring, ACL and PG17 integration are verified. The Persona adapter requires a trusted `readAppointmentKeys(body)` registry port, with no fallback or request-supplied configuration. SQL does not perform Ed25519 verification; the fixed appointment service is the verifier. No consumption or recovery execution authority is granted.
