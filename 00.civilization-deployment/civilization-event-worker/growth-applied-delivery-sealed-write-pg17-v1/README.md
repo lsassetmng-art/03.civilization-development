@@ -1,0 +1,3 @@
+# R124-D4 R37W positive authorized write integration v1 — isolated test only
+
+Derives a separate positive path from the byte-pinned R37P R2 PG17 runner. A stopped disposable cluster is copied and used for genuine R31 fixture appointments, HTTPS fixture Auth and four dedicated TLS ports, then discarded. The original disposable cluster is restored byte-for-byte before running every original regression. Synthetic owner bytes only; the real R37O seal pair is not passed into this test. No production Auth, DB, deployment, approval issuance, clearance, consumption or dispatch. All fixture credentials and committed fixture records stay in the disposable runner. Release HOLD.
