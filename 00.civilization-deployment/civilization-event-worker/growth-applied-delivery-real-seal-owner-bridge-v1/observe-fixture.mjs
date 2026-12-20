@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+import {readFileSync,writeFileSync,realpathSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {verifyIsolatedOwnerBytes} from './owner-bridge.mjs';
+process.on("uncaughtException",e=>{console.error("R37O_FIXTURE_FAILED="+(e.code??e.name));process.exit(2)});
+const [dir,mode]=process.argv.slice(2),sha=b=>createHash('sha256').update(b).digest('hex');
+assert(/^\/home\/civilization\/\.r124-r37a\.[A-Za-z0-9]{8}$/.test(dir)&&realpathSync(dir)===dir&&['first','restart'].includes(mode));
+const get=f=>JSON.parse(readFileSync(dir+'/'+f,'utf8')),saved=get('r32-evidence.json'),l=get('r14-capture.json').lost,e=saved.evidence;
+const source=get('r37b-source-bytes.json'),seal=get('r33-seal-observation.json');assert.deepEqual(JSON.parse(source.seal),seal);assert.equal(e.event_id,l.event_id);assert.equal(e.world,'business');assert.equal(e.utc_day,'2026-12-19');assert.match(e.wire_sha256,/^[a-f0-9]{64}$/);
+const lit=s=>{assert(typeof s==='string'&&Buffer.byteLength(s)<=4194304);return `convert_from(decode('${Buffer.from(s).toString('hex')}','hex'),'UTF8')`;};
+const q=`personaos.observe_applied_delivery_receiver_v1(${lit(e.world)},${lit(e.event_id)}::uuid,decode('${e.wire_sha256}','hex'),${lit(l.canonical_message)},${lit(l.key_id)},${lit(l.signature)})`;
+const sql=`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL timezone='UTC'; SET LOCAL search_path=pg_catalog; SET LOCAL row_security=off; SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='3s'; DO $g$ BEGIN IF inet_server_addr() IS NOT NULL OR current_setting('data_directory') IS DISTINCT FROM ${lit(dir+'/db')} OR current_user<>session_user OR current_user<>'d4an_owner' OR current_database()<>'postgres' OR current_setting('transaction_read_only')<>'on' OR current_setting('transaction_isolation')<>'repeatable read' OR current_setting('server_version_num')<>'170011' THEN RAISE EXCEPTION 'R37B_FIXTURE_IDENTITY'; END IF; END $g$; WITH x AS MATERIALIZED (SELECT ${q} b) SELECT jsonb_build_object('body',b,'raw',(b-'observation_sha256')::text,'digest',b->>'observation_sha256')::text FROM x WHERE b->>'observation_sha256'=encode(sha256(convert_to((b-'observation_sha256')::text,'UTF8')),'hex'); COMMIT;`;
+const p=spawnSync(dir+'/pgbin/psql',['-X','-w','-qAt','-v','ON_ERROR_STOP=1','-h',dir+'/sock','-p','55432','-U','d4an_owner','-d','postgres','-f','-'],{input:sql,encoding:'utf8',timeout:25000,maxBuffer:1024*1024,env:{PATH:process.env.PATH??'',HOME:dir,LC_ALL:'C',PGPASSFILE:'/dev/null',PGSERVICEFILE:'/dev/null'}});
+assert(p.status===0&&!p.error&&!p.signal,'R37B_RECEIVER_READ_FAILED');const r=JSON.parse(p.stdout.trim());assert.deepEqual(r.body,saved.receiver);assert.equal(sha(r.raw),r.digest);
+const result=verifyIsolatedOwnerBytes({source:Buffer.from(source.source),original:Buffer.from(source.original),seal:Buffer.from(source.seal),receiver:Buffer.from(r.raw),receiverSha256:r.digest});
+for(const k of ['world','event_id','wire_sha256','utc_day','source_position','journal_sha256','outbox_sha256','receipts_sha256','reservations_sha256','reviewed_receipt_sha256','receiver_event_sha256','receiver_commit_sha256','receiver_authority_sha256','receiver_acceptance_sha256','policy_sha256','target_sha256'])assert.equal(result.evidence[k],e[k]);
+if(mode==='first')writeFileSync(dir+'/r37b-owner-result.json',JSON.stringify(result),{flag:'wx',mode:0o600});else{const prior=get('r37b-owner-result.json');assert.deepEqual(result.evidence,prior.evidence);for(const k of ['round_id','source_signed_sha256','receiver_signed_sha256'])assert.notEqual(result[k],prior[k]);console.log('R37O_RESTART_EVIDENCE=PASS');}
+console.log('R37O_OWNER_BYTES=PASS');console.log('R37O_PAIR_VERIFY=PASS');console.log('R37O_NEGATIVE_CONTRACT=PASS');console.log('R37O_EVIDENCE_SHA256='+sha(JSON.stringify(result.evidence)));
