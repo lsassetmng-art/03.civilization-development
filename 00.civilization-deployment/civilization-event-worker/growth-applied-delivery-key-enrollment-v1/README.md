@@ -1,0 +1,3 @@
+# R37C enrollment byte contract v1
+
+Approved lifecycle design 0601267, stage 1. Exports `signedBytes`, `verifyEnrollment`, `verifyRevocation`. Inputs are exact plain objects; root configuration and expected target/management operation must come from independently trusted control-plane reads. Domain-separated Ed25519 signatures; canonical SPKI DER standard base64; canonical unpadded base64url signatures. Enrollment evidence digest binds the signed enrollment and possession proof digests. Output `binding` matches the existing key-binding contract. No database access, key issuance, root bootstrap, replay consumption, runtime authorization or real Auth. A passing signature is not a grant to perform writes. Synthetic keys only in tests.
