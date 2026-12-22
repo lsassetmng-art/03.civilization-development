@@ -1,0 +1,3 @@
+# R37C independent approval-set release pin
+
+Pure contract for the proposed offline independent change-control route. Reuses the approved management signature contract; no public endpoint, authority store, deployment credential, key generation, signing API, DB migration, or permission grant. The protected pin and durable current state MUST be obtained from an independently approved control plane, never from a request, same manifest, or the current approvers' self-assertion. The manifest digest does not establish its own trust. `null` current is an externally verified empty store only. No automatic rollback, no activation, no CAS, no real approval-set configuration. Production architecture selection and provisioning remain separate gates. See canonical design.

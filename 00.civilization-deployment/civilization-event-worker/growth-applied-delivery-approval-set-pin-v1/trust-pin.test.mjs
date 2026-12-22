@@ -1,0 +1,44 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,randomUUID,createHash,sign} from 'node:crypto';
+import {approvalSetDigest,approvalBytes,versions} from '../growth-applied-delivery-key-enrollment-authority-v1/authority.mjs';
+import {manifestDigest,bindCurrentApprovalSet as bind,verifyApprovalSetTransition as transition,verifyPinnedManagementApproval as verify} from './trust-pin.mjs';
+const now=1800000000, h=s=>createHash('sha256').update(s).digest('hex');
+const keys=Array.from({length:4},()=>generateKeyPairSync('ed25519'));
+const pub=k=>k.publicKey.export({format:'der',type:'spki'}).toString('base64');
+const fp=k=>h(Buffer.from(pub(k),'base64'));
+const person=(k,i)=>({binding_id:randomUUID(),civilization_id:'fixture-'+i,persona_user_id:randomUUID(),public_key_base64:pub(k),fingerprint:fp(k)});
+function fixture(){const c={deployment:'fixture-only',approval_set_id:randomUUID(),approval_set_version:1,active:true,approver_a:person(keys[0],0),approver_b:person(keys[1],1)};const m={version:'persona-r37c-approval-set-release-manifest-v1',deployment:c.deployment,approval_set_id:c.approval_set_id,approval_set_version:1,approval_set_sha256:approvalSetDigest(c),prior_manifest_sha256:null,approved_change_sha256:h('independent-fixture-change'),valid_from_epoch:now-10,valid_until_epoch:now+100};const p={deployment:c.deployment,approval_set_id:c.approval_set_id,approval_set_version:1,manifest_sha256:manifestDigest(m),enabled:true};return {c,m,p};}
+function next(f){const c={...f.c,approval_set_version:2,approver_a:person(keys[2],2),approver_b:person(keys[3],3)};const m={...f.m,approval_set_version:2,approval_set_sha256:approvalSetDigest(c),prior_manifest_sha256:f.p.manifest_sha256,approved_change_sha256:h('next-change')};const p={...f.p,approval_set_version:2,manifest_sha256:manifestDigest(m)};return {c,m,p};}
+const good=f=>bind(f.m,f.c,f.p,now);
+function envelope(f,patch={}){const body={version:versions.root_initialize,deployment:f.c.deployment,approval_id:randomUUID(),approval_set_id:f.c.approval_set_id,approval_set_version:f.c.approval_set_version,approval_set_sha256:f.m.approval_set_sha256,issued_at:now-1,expires_at:now+30,root_version:1,root_fingerprint:fp(keys[2]),public_key_base64:pub(keys[2]),purpose:'r37c_key_enrollment_authority',...patch};const raw=approvalBytes('root_initialize',body);return {body,signature_a:sign(null,raw,keys[0].privateKey).toString('base64url'),signature_b:sign(null,raw,keys[1].privateKey).toString('base64url')};}
+const run=(f,e)=>verify('root_initialize',e,e.body,f.m,f.c,f.p,now);
+test('valid fixed manifest and deep frozen config',()=>{const f=fixture(),r=good(f);assert.equal(r.manifest_sha256,f.p.manifest_sha256);assert.deepEqual(r.policy,f.c);for(const k of ['configuration_authorized','execution_authorized','release'])assert.equal(r[k],false);assert(Object.isFrozen(r.policy.approver_a));f.c.approver_a.fingerprint='x';assert.notEqual(r.policy.approver_a.fingerprint,'x');});
+test('manifest digest deterministic field order',()=>{const f=fixture();assert.equal(manifestDigest(Object.fromEntries(Object.entries(f.m).reverse())),f.p.manifest_sha256)});
+for(const [k,v] of Object.entries({version:'wrong',deployment:'other',approval_set_id:randomUUID(),approval_set_version:2,approval_set_sha256:h('wrong'),prior_manifest_sha256:h('wrong'),approved_change_sha256:h('different-change'),valid_from_epoch:now+1,valid_until_epoch:now}))test('manifest alteration '+k,()=>{const f=fixture();f.m[k]=v;assert.throws(()=>good(f));});
+for(const [k,v] of Object.entries({deployment:'other',approval_set_id:randomUUID(),approval_set_version:2,manifest_sha256:h('wrong'),enabled:false}))test('pin denies '+k,()=>{const f=fixture();f.p[k]=v;assert.throws(()=>good(f));});
+for(const k of ['deployment','approval_set_id','approval_set_version','active','approver_a','approver_b'])test('policy substitution '+k,()=>{const f=fixture();f.c[k]=k==='active'?false:k==='approval_set_version'?2:k==='approval_set_id'?randomUUID():k==='deployment'?'other':person(keys[3],3);assert.throws(()=>good(f));});
+test('bootstrap from externally proven empty store',()=>{const f=fixture();assert.equal(transition(f.m,f.c,f.p,null,now).manifest_sha256,f.p.manifest_sha256)});
+test('successor from durable current pin',()=>{const f=fixture(),n=next(f);assert.equal(transition(n.m,n.c,n.p,f.p,now).manifest_sha256,n.p.manifest_sha256)});
+test('successor can replace disabled generation only by next approved pin',()=>{const f=fixture(),n=next(f);assert.equal(transition(n.m,n.c,n.p,{...f.p,enabled:false},now).manifest_sha256,n.p.manifest_sha256)});
+test('replaying bootstrap over existing state denied',()=>{const f=fixture();assert.throws(()=>transition(f.m,f.c,f.p,f.p,now));});
+test('old generation cannot replace new generation',()=>{const f=fixture(),n=next(f);assert.throws(()=>transition(f.m,f.c,f.p,n.p,now));});
+test('successor cannot bootstrap absent history',()=>{const f=fixture(),n=next(f);assert.throws(()=>transition(n.m,n.c,n.p,null,now));});
+test('unlinked successor rejected even with new pin',()=>{const f=fixture(),n=next(f);n.m.prior_manifest_sha256=h('wrong');n.p.manifest_sha256=manifestDigest(n.m);assert.throws(()=>transition(n.m,n.c,n.p,f.p,now));});
+test('version gap rejected even with new pin',()=>{const f=fixture(),n=next(f);n.c.approval_set_version=3;n.m.approval_set_version=3;n.p.approval_set_version=3;n.m.approval_set_sha256=approvalSetDigest(n.c);n.p.manifest_sha256=manifestDigest(n.m);assert.throws(()=>transition(n.m,n.c,n.p,f.p,now));});
+test('different deployment current denied',()=>{const f=fixture(),n=next(f);assert.throws(()=>transition(n.m,n.c,n.p,{...f.p,deployment:'wrong'},now));});
+test('different set current denied',()=>{const f=fixture(),n=next(f);assert.throws(()=>transition(n.m,n.c,n.p,{...f.p,approval_set_id:randomUUID()},now));});
+test('expiry boundary denied with authentic pin',()=>{const f=fixture();assert.throws(()=>bind(f.m,f.c,f.p,f.m.valid_until_epoch));});
+test('future boundary denied with authentic pin',()=>{const f=fixture();assert.throws(()=>bind(f.m,f.c,f.p,f.m.valid_from_epoch-1));});
+test('null/undefined protected pin not allowed',()=>{const f=fixture();for(const p of [null,undefined])assert.throws(()=>bind(f.m,f.c,p,now));});
+test('unverified current state undefined not empty',()=>{const f=fixture();assert.throws(()=>transition(f.m,f.c,f.p,undefined,now));});
+test('accessor not executed',()=>{const f=fixture();Object.defineProperty(f.m,'deployment',{get(){assert.fail('getter invoked')}});assert.throws(()=>good(f),/TRUST_PIN_DENIED/)});
+test('proxy not accessed',()=>{const f=fixture();f.p=new Proxy(f.p,{ownKeys(){assert.fail('trap')}});assert.throws(()=>good(f),/TRUST_PIN_DENIED/)});
+test('nested policy accessor not executed',()=>{const f=fixture();Object.defineProperty(f.c.approver_a,'fingerprint',{get(){assert.fail('getter')}});assert.throws(()=>good(f),/TRUST_PIN_DENIED/)});
+test('extra field rejected',()=>{const f=fixture();f.m.extra='x';assert.throws(()=>good(f));});
+test('signed approval integrates with existing verifier',()=>{const f=fixture(),e=envelope(f),v=run(f,e);assert.equal(v.manifest_sha256,f.p.manifest_sha256);assert.equal(v.configuration_authorized,false);assert.equal(v.execution_authorized,false);});
+test('approved signature window cannot outlast release',()=>{const f=fixture();assert.throws(()=>run(f,envelope(f,{expires_at:now+101})));});
+test('approval signed before policy release denied',()=>{const f=fixture();assert.throws(()=>run(f,envelope(f,{issued_at:now-11})));});
+test('signed evidence denied when protected pin stopped',()=>{const f=fixture(),e=envelope(f);f.p.enabled=false;assert.throws(()=>run(f,e));});
+test('old signed evidence denied after approved transition',()=>{const f=fixture(),n=next(f);assert.throws(()=>run(n,envelope(f)));});
+test('signed evidence denies independent expected substitution',()=>{const f=fixture(),e=envelope(f);assert.throws(()=>verify('root_initialize',e,{...e.body,approval_id:randomUUID()},f.m,f.c,f.p,now));});
