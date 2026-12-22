@@ -1,0 +1,3 @@
+# R37C independent management approval contract v1
+
+Pure byte/verification contract for the conditional two-approver independent management pathway in 0601274. Seven distinct domains: initialize/rotate/retire root, issue/revoke grant, issue/cancel operation. Trusted two-approver policy and full independently established expected body required; never construct either from a request. This package does not configure any trust anchor, grant, root or key; it cannot prove current state, authorize a write, or activate the fallback approval path. The existing equivalent control-plane discovery and separate approval of actual trust configuration remain mandatory. No DB/network/TLS/role grants. All tests use generated synthetic Ed25519 keys. RELEASE_GATE=HOLD.
