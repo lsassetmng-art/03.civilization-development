@@ -1,0 +1,107 @@
+# Source after the verified old R36 cluster has stopped; reuse its private socket path.
+phase=r37c_registry_storage
+[[ -d $work/db && ! -L $work/db && ! -e $work/db/postmaster.pid && ! -e $work/db-r36 ]]
+mv -- "$work/db" "$work/db-r36"
+initdb -D "$work/db" -U postgres --auth-local=trust --auth-host=scram-sha-256 --no-locale -E UTF8 > "$work/registry-init.log" 2>&1
+cat >> "$work/db/postgresql.conf" <<CONF
+listen_addresses = ''
+unix_socket_directories = '$work/s'
+unix_socket_permissions = 0700
+port = $port
+shared_buffers = '16MB'
+max_connections = 12
+log_min_error_statement = panic
+CONF
+pg_ctl -D "$work/db" -l "$work/registry-server.log" -w start
+reg_psql(){ psql -X -w -q -v ON_ERROR_STOP=1 -h "$work/s" -p "$port" -U postgres "$@"; }
+[[ $(reg_psql -d postgres -At -c "SELECT current_setting('data_directory')||'|'||current_setting('listen_addresses')||'|'||current_setting('server_version_num')||'|'||current_user||'|'||(inet_server_addr() IS NULL)::text") == "$work/db||170011|postgres|true" ]]
+reg_psql -d postgres -c 'CREATE DATABASE r37c_registry_fixture'
+reg(){ reg_psql -d r37c_registry_fixture "$@"; }
+reg_approved(){ reg -c "SET personaos.r37c_registry_fixture_approved='yes'" -c "SET personaos.r37c_registry_storage_install_approved='yes'" "$@"; }
+regdir="$stage/r37c/growth-applied-delivery-key-registry-storage-v1"
+reg_approved -f "$regdir/fixture-baseline.sql" > "$work/registry-baseline.log" 2>&1 || { echo R37C_REGISTRY_BASELINE_FAILED; tail -8 "$work/registry-baseline.log"; exit 1; }
+# Preexisting unaffected legacy row and revocation record, not a production dump.
+legacy_pub=$(node -e 'const {generateKeyPairSync}=require("node:crypto");console.log(generateKeyPairSync("ed25519").publicKey.export({format:"der",type:"spki"}).toString("base64"))')
+[[ $legacy_pub =~ ^[A-Za-z0-9+/]{59}=$ ]]
+reg -c "SELECT personaos.register_signing_key('legacy-preexisting','ed25519','$legacy_pub',false); INSERT INTO personaos.revocation_list(revocation_id,kind,reason) VALUES('aaaaaaaa-0000-4000-8000-000000000099','PACK','fixture-baseline');" >/dev/null
+reg_old_rows(){ reg -At -c "SELECT encode(sha256(convert_to(jsonb_build_array((SELECT to_jsonb(k) FROM personaos.signing_key_registry k WHERE signing_key_id='legacy-preexisting'),(SELECT to_jsonb(r) FROM personaos.revocation_list r WHERE revocation_id='aaaaaaaa-0000-4000-8000-000000000099'))::text,'UTF8')),'hex')"; }
+reg_old_acl(){ reg -At -c "SELECT encode(sha256(convert_to(jsonb_build_array((SELECT jsonb_agg(jsonb_build_array(c.relname,a.grantor,a.grantee,a.privilege_type,a.is_grantable) ORDER BY c.relname,a.grantor,a.grantee,a.privilege_type) FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid IN ('personaos.signing_key_registry'::regclass,'personaos.revocation_list'::regclass) AND a.grantee<>'persona_r37c_key_storage_owner_v1'::regrole),(SELECT jsonb_agg(to_jsonb(p) ORDER BY p.oid) FROM pg_policy p WHERE polrelid='personaos.revocation_list'::regclass AND polname='revocation_list_public_read'),(SELECT jsonb_agg(to_jsonb(p)-'prosrc' ORDER BY p.oid) FROM pg_proc p WHERE p.oid IN ('personaos.register_signing_key(text,text,text,boolean)'::regprocedure,'personaos.require_manifest_usable(text,text,integer)'::regprocedure)))::text,'UTF8')),'hex')"; }
+reg_baseline(){ [[ $(reg -At -c "SELECT to_regnamespace('persona_r37c_keys') IS NULL AND to_regprocedure('personaos.r37c_registry_fingerprint_v1(text,text,text)') IS NULL AND md5((SELECT prosrc FROM pg_proc WHERE oid='personaos.register_signing_key(text,text,text,boolean)'::regprocedure))='84ffda988c7eb3cba8e6508bfec47df4' AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid IN ('personaos.signing_key_registry'::regclass,'personaos.revocation_list'::regclass) AND NOT tgisinternal)") == t ]]; }
+oldrows=$(reg_old_rows); oldacl=$(reg_old_acl); [[ $oldrows =~ ^[0-9a-f]{64}$ && $oldacl =~ ^[0-9a-f]{64}$ ]]; reg_baseline
+if reg -f "$regdir/registry-storage.sql" > "$work/registry-denied.log" 2>&1; then echo R37C_REGISTRY_INSTALL_BYPASS; exit 1; fi
+grep -q R37C_REGISTRY_INSTALL_DENIED "$work/registry-denied.log"; reg_baseline
+[[ $(reg_old_rows) == "$oldrows" && $(reg_old_acl) == "$oldacl" ]]
+echo R37C_REGISTRY_UNAPPROVED_INSTALL_DENIED=PASS
+sed '$s/^COMMIT;$/ROLLBACK;/' "$regdir/registry-storage.sql" > "$work/registry-rollback.sql"
+[[ $(tail -n1 "$work/registry-rollback.sql") == ROLLBACK\; ]]
+reg_approved -f "$work/registry-rollback.sql" > "$work/registry-install.log" 2>&1 || { echo R37C_REGISTRY_ROLLBACK_INSTALL_FAILED; tail -8 "$work/registry-install.log"; exit 1; }
+reg_baseline; [[ $(reg_old_rows) == "$oldrows" && $(reg_old_acl) == "$oldacl" ]]
+echo R37C_REGISTRY_INSTALL_ROLLBACK=PASS
+reg_approved -f "$regdir/registry-storage.sql" > "$work/registry-install.log" 2>&1 || { echo R37C_REGISTRY_INSTALL_FAILED; tail -8 "$work/registry-install.log"; exit 1; }
+[[ $(reg -At -c "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace='persona_r37c_keys'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity)=3 AND NOT EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid='persona_r37c_key_storage_owner_v1'::regrole OR member='persona_r37c_key_storage_owner_v1'::regrole) AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role') AND has_schema_privilege(oid,'persona_r37c_keys','USAGE'))") == t ]]
+echo R37C_REGISTRY_PRIVATE_ACL=PASS
+node "$regdir/registry-storage.fixture.mjs" --emit-fixture "$work/registry-fixture.sql"
+reg_approved -At -f "$work/registry-fixture.sql" > "$work/registry-fixture.log" 2>&1 || { echo R37C_REGISTRY_OWNER_FIXTURE_FAILED; grep -E '^psql:.*(ERROR|FATAL):' "$work/registry-fixture.log" | tail -4 | cut -c1-200; exit 1; }
+grep -Fxq R37C_REGISTRY_OWNER_FIXTURE=PASS "$work/registry-fixture.log"
+echo R37C_REGISTRY_OWNER_FIXTURE=PASS
+# A second independently signed authorization. Two simultaneous sessions race the same enrollment.
+node "$regdir/registry-storage.fixture.mjs" --emit-fixture "$work/registry-concurrent.sql"
+node - "$work/registry-concurrent.sql" "$work" <<'R37C_CONCURRENT_SPLIT'
+const fs=require('fs'),a=require('assert/strict'),p=require('path');const [src,dir]=process.argv.slice(2),lines=fs.readFileSync(src,'utf8').split('\n');const hits=lines.filter(x=>x.includes("RAISE EXCEPTION 'R37C_ENROLL_RESULT'"));a.equal(hits.length,1);const first=hits[0];a(first.startsWith('DO $test$ BEGIN IF (persona_r37c_keys.store_verified_enrollment('));const common="BEGIN; SET LOCAL ROLE persona_r37c_key_storage_owner_v1; SET LOCAL statement_timeout='25s';\n"+first+'\nSET CONSTRAINTS ALL IMMEDIATE;\n';fs.writeFileSync(p.join(dir,'registry-a.sql'),common+'SELECT pg_sleep(8);\nCOMMIT;\n',{flag:'wx',mode:0o600});fs.writeFileSync(p.join(dir,'registry-b.sql'),common+'COMMIT;\n',{flag:'wx',mode:0o600});
+R37C_CONCURRENT_SPLIT
+reg_count(){ reg -At -c 'SELECT count(*) FROM persona_r37c_keys.authorization_consumption'; }
+precount=$(reg_count); [[ $precount == 2 ]]
+reg -c "SET application_name='r37c_registry_a'" -f "$work/registry-a.sql" > "$work/registry-a.log" 2>&1 &
+a_pid=$!; a_ready=0
+for ((i=0;i<60;i++)); do
+ if [[ $(reg -At -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='r37c_registry_a' AND wait_event='PgSleep')") == t ]]; then a_ready=1; break; fi
+ kill -0 "$a_pid" 2>/dev/null || break; sleep .1
+done
+if [[ $a_ready != 1 ]]; then wait "$a_pid" || :; echo R37C_REGISTRY_CONCURRENT_A_FAILED; exit 1; fi
+reg -c "SET application_name='r37c_registry_b'" -f "$work/registry-b.sql" > "$work/registry-b.log" 2>&1 &
+b_pid=$!; b_wait=0
+for ((i=0;i<60;i++)); do
+ if [[ $(reg -At -c "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name='r37c_registry_b' AND wait_event_type='Lock' AND wait_event='advisory')") == t ]]; then b_wait=1; break; fi
+ kill -0 "$b_pid" 2>/dev/null || break; sleep .1
+done
+arc=0; brc=0; wait "$a_pid" || arc=$?; wait "$b_pid" || brc=$?
+[[ $b_wait == 1 && $arc == 0 && $brc != 0 ]] && grep -q 'ERROR:.*R37C_KEY_AUTHORIZATION_REUSED' "$work/registry-b.log" && [[ $(reg_count) == 3 ]]
+echo R37C_REGISTRY_CONCURRENT_SINGLE_CONSUMPTION=PASS
+[[ $(reg_old_rows) == "$oldrows" && $(reg_old_acl) == "$oldacl" ]]
+echo R37C_REGISTRY_OLD_ROWS_ACL=PASS
+reg_digest(){ reg -At -c "SELECT encode(sha256(convert_to(jsonb_build_array((SELECT jsonb_agg(to_jsonb(t) ORDER BY signing_key_id) FROM personaos.signing_key_registry t),(SELECT jsonb_agg(to_jsonb(t) ORDER BY revocation_id) FROM personaos.revocation_list t),(SELECT jsonb_agg(to_jsonb(t) ORDER BY authorization_id) FROM persona_r37c_keys.authorization_consumption t),(SELECT jsonb_agg(to_jsonb(t) ORDER BY key_binding_id) FROM persona_r37c_keys.key_binding t),(SELECT jsonb_agg(to_jsonb(t) ORDER BY key_binding_id) FROM persona_r37c_keys.binding_revocation t),(SELECT jsonb_agg(jsonb_build_array(p.oid,pg_get_functiondef(p.oid),p.proacl,p.proowner) ORDER BY p.oid) FROM pg_proc p WHERE p.pronamespace IN ('persona_r37c_keys'::regnamespace,'personaos'::regnamespace)))::text,'UTF8')),'hex')"; }
+# Install and verify new evidence functions without changing saved storage SQL.
+eviddir="$stage/r37c/growth-applied-delivery-key-registry-evidence-port-v1"
+evid_absent(){ [[ $(reg -At -c "SELECT to_regprocedure('persona_r37c_keys.read_storage_evidence_v1(text,uuid)') IS NULL AND to_regprocedure('persona_r37c_keys.require_storage_fresh_v1(text,uuid)') IS NULL") == t ]]; }
+evid_base=$(reg_digest); evid_absent
+if reg -f "$eviddir/registry-evidence.sql" > "$work/evidence-install-denied.log" 2>&1; then echo R37C_EVIDENCE_INSTALL_BYPASS; exit 1; fi
+grep -q R37C_EVIDENCE_INSTALL_DENIED "$work/evidence-install-denied.log"; evid_absent; [[ $(reg_digest) == "$evid_base" ]]
+echo R37C_EVIDENCE_UNAPPROVED_INSTALL_DENIED=PASS
+sed '$s/^COMMIT;$/ROLLBACK;/' "$eviddir/registry-evidence.sql" > "$work/evidence-rollback.sql"
+[[ $(tail -n1 "$work/evidence-rollback.sql") == ROLLBACK\; ]]
+evid_approved(){ reg -c "SET personaos.r37c_registry_evidence_install_approved='yes'" "$@"; }
+evid_approved -f "$work/evidence-rollback.sql" > "$work/evidence-install.log" 2>&1 || { echo R37C_EVIDENCE_ROLLBACK_INSTALL_FAILED; tail -8 "$work/evidence-install.log"; exit 1; }
+evid_absent; [[ $(reg_digest) == "$evid_base" ]]
+echo R37C_EVIDENCE_INSTALL_ROLLBACK=PASS
+evid_approved -f "$eviddir/registry-evidence.sql" > "$work/evidence-install.log" 2>&1 || { echo R37C_EVIDENCE_INSTALL_FAILED; tail -8 "$work/evidence-install.log"; exit 1; }
+[[ $(reg -At -c "SELECT (SELECT count(*) FROM pg_proc p WHERE p.oid IN ('persona_r37c_keys.read_storage_evidence_v1(text,uuid)'::regprocedure,'persona_r37c_keys.require_storage_fresh_v1(text,uuid)'::regprocedure) AND NOT p.prosecdef AND p.proowner='persona_r37c_key_storage_owner_v1'::regrole)=2 AND NOT EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE p.oid IN ('persona_r37c_keys.read_storage_evidence_v1(text,uuid)'::regprocedure,'persona_r37c_keys.require_storage_fresh_v1(text,uuid)'::regprocedure) AND a.grantee<>'persona_r37c_key_storage_owner_v1'::regrole)") == t ]]
+echo R37C_EVIDENCE_PRIVATE_ACL=PASS
+evid_precount=$(reg_count); [[ $evid_precount == 3 ]]
+node "$stage/r37c/evidence-fixture.mjs" --all "$work/evidence-all.sql" "$work/evidence-restart.sql"
+reg -At -f "$work/evidence-all.sql" > "$work/evidence-all.log" 2>&1 || { echo R37C_EVIDENCE_ALL_FAILED; grep -E '^psql:.*(ERROR|FATAL):' "$work/evidence-all.log" | tail -4 | cut -c1-220; exit 1; }
+for m in R37C_EVIDENCE_ALL_ROLES=PASS R37C_EVIDENCE_NEGATIVE_READS=PASS; do grep -Fxq "$m" "$work/evidence-all.log"; done
+[[ $(reg_count) == 11 ]]; echo R37C_EVIDENCE_ALL_ROLES=PASS; echo R37C_EVIDENCE_NEGATIVE_READS=PASS
+node "$stage/r37c/evidence-fixture.mjs" --expiry "$work/evidence-expiry.sql"
+reg -At -f "$work/evidence-expiry.sql" > "$work/evidence-expiry.log" 2>&1 || { echo R37C_EVIDENCE_EXPIRY_FAILED; grep -E '^psql:.*(ERROR|FATAL):' "$work/evidence-expiry.log" | tail -4 | cut -c1-220; exit 1; }
+grep -Fxq R37C_EVIDENCE_EXPIRY_ROLLBACK=PASS "$work/evidence-expiry.log"; [[ $(reg_count) == 11 ]]; echo R37C_EVIDENCE_EXPIRY_ROLLBACK=PASS
+before_reg=$(reg_digest); [[ $before_reg =~ ^[0-9a-f]{64}$ ]]
+pg_ctl -D "$work/db" -m fast -w stop
+pg_ctl -D "$work/db" -l "$work/registry-server.log" -w start
+[[ $(reg_digest) == "$before_reg" && $(reg_old_rows) == "$oldrows" && $(reg_old_acl) == "$oldacl" ]]
+echo R37C_REGISTRY_RESTART_EXACT=PASS
+reg -At -f "$work/evidence-restart.sql" > "$work/evidence-restart.log" 2>&1 || { echo R37C_EVIDENCE_RESTART_FAILED; grep -E '^psql:.*(ERROR|FATAL):' "$work/evidence-restart.log" | tail -4 | cut -c1-220; exit 1; }
+grep -Fxq R37C_EVIDENCE_RESTART_READBACK=PASS "$work/evidence-restart.log"; [[ $(reg_digest) == "$before_reg" ]]; echo R37C_EVIDENCE_RESTART_READBACK=PASS
+pg_ctl -D "$work/db" -m fast -w stop
+[[ ! -e $work/db/postmaster.pid && ! -e $work/db-r36/postmaster.pid ]]
+rm -rf -- "$work/db"; mv -- "$work/db-r36" "$work/db"
+echo R37C_REGISTRY_ISOLATED_CLUSTER_CLEANUP=PASS
