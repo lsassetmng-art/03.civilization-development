@@ -1,0 +1,3 @@
+# R37C B isolated coinstallation
+
+Fixture-only runner, generated from the frozen A R2 isolated runner. No real credentials, no production migrations. Run the packaged launcher from the approved development checkout. B installs D2 V1, normal approvals, R11B V2, R31 V3 and V4 in the same disposable Persona database as the A registry. The fixture reuses A management/enrollment/Auth transports. The Persona service is tested over TLS with exact signed V4 envelopes and independently verified synthetic HTTPS tokens. Civilization retains read locks in its separate fixture database. Active execution reads are owner-only and are not consumption or admission. The original A runner and old source are immutable. See integrated design for gate limits.
