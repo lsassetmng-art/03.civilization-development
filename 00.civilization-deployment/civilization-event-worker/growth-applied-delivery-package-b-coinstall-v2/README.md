@@ -1,0 +1,2 @@
+# Package B coinstall R2
+Frozen R1 key boundary and runtime remain canonical prerequisites. Apply revocation-fix.sql after original B Persona SQL in isolated PG17 only. Exact previous function body 6e25f851898cb507f6125cc338bd2861; repaired aa8ea02f4ab872d61c02fcba2563d3f1. No ACL, storage, signing or role changes. Reproduce SQLSTATE 42702 on the original predicate; verify metadata/rollback, then full signed historical revocation, remaining role revocations, ACL, stop race and restart. No production approval.
