@@ -1,0 +1,11 @@
+# Package C durable issuance and dispatch R1
+
+Permanent constituent code; **not a deployable runtime or a production migration**. The new schema is owner-only and has a fresh-history install gate. No owner login or runtime grants are introduced. Existing C reservation, destination-fence, storage, and recovery-reader files are frozen.
+
+- `persona-permit-issuance.sql`: append-only issuance claim, signed issue record, and dispatch claim. Full XID separates pending from committed observation, and deferred guards recheck the exact reservation and active A control pin. This SQL checks canonical bytes and linkage, not Ed25519 authenticity.
+- `permit-issuance.mjs`: fixed owner SQL adapter and durable issuer. A confirmed claim is required before signing; a different transaction stores the exact signed proof; a third transaction verifies committed proof before returning it to a trusted worker. No resume/sign-again API. Auth callback must reconstruct the exact branded command from trusted original signed material and current authority reads; it is not caller data.
+- `issued-writer.mjs`: trusted coordinator requires exact issued proof and a newly committed one-use dispatch claim before destination write. Pre/post authority checks, local fence and exact reservation checks, same-TX unknown receipt guard, existing dual-OS recovery reader after ambiguous commit. No automatic replay or release. New dispatch claim is not a receipt and cannot be reused after rollback or lost response.
+- `owner-issuance-runner.mjs`: isolated-owner fixture adapter with actual fixed BEGIN/COMMIT/ROLLBACK sequencing, canonical Persona locks first, peer held until target COMMIT, no retry after uncertain response. It deliberately cannot be used as a runtime permission grant. Real authority binder and dedicated TLS roles are not supplied.
+- `permit-issuance.test.mjs`: 65 synthetic-signature, simulated-transaction, failure injection, and static SQL tests.
+
+Run the parent `verify-issuance.sh` to verify the frozen sources and all 650 tests. This does not access AWS, Git, or a database. New DDL has not run on PG17. Never run it on a production DB. No actual COMMIT-response-loss or real Auth test is claimed by this package.
