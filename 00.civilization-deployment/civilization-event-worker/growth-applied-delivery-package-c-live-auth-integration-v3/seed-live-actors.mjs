@@ -1,0 +1,41 @@
+// AWS disposable fixture only. Owner reads existing bootstrap and seeds new fixture identities;
+// enrollment, management issuance and V4 appointment use the previously tested dedicated runtimes.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {randomUUID,sign} from 'node:crypto';
+import {sha,now,roles} from './fixture-signatures.mjs';
+import {readBootstrap,reproduceSecondBootstrap} from './bootstrap-reuse.mjs';
+import {createManagementIssuer,createEnrollmentRuntime} from '../growth-applied-delivery-package-a-v2/runtime.mjs';
+import {createAppointmentRuntime} from '../growth-applied-delivery-package-b-v1/appointment-runtime.mjs';
+import {appointmentBytes,newRoles} from '../growth-applied-delivery-execution-authority-v1/execution-authority.mjs';
+import {verifyActiveExecutionKey} from '../growth-applied-delivery-package-b-key-boundary-v1/key-boundary.mjs';
+import {seedHandoff} from './canonical-handoff.mjs';
+import {createFixtureAuthProvider} from './fixture-auth-provider.mjs';
+const pick=(x,ks)=>Object.fromEntries(ks.map(k=>[k,x[k]]));
+export async function seedLiveActors({work,port,pc,cc,f,writer,Client}){
+ assert.equal((await pc.query("SELECT current_setting('data_directory') AS dir,current_setting('server_version_num') AS ver,current_database() AS db")).rows[0].dir,work+'/db');
+ const ca=readFileSync(work+'/db/server.crt'),key=readFileSync(work+'/db/server.key');
+ const cfg=k=>({host:'127.0.0.1',port,database:['civ','appointment_civ'].includes(k)?'r37c_a_civ_fixture':'r37c_registry_fixture',user:'r37c_c_live_'+k,password:readFileSync(work+'/c-live-'+k+'-password','utf8').trim(),ca});
+ const provider=await createFixtureAuthProvider({key,cert:ca}),authConfig=provider.authConfig,committed=r=>{assert.equal(r.status,'COMMITTED');assert.equal(r.cleanup_confirmed,true);return r.receipt};
+ const mg=createManagementIssuer({deployment:f.deployment,config:cfg('issuer'),Client});
+ async function issue(o){assert.equal(committed(await writer.recordIntent({kind:o.kind,expected:o.envelope.body,priorRevision:1,changeRef:randomUUID()})).approval_id,o.envelope.body.approval_id);const r=committed(await mg.issue(o.kind,o.envelope));assert.equal(r.evidence_sha256,o.v.evidence_sha256);return r}
+ async function seed(person,cs,ps){const account=randomUUID(),tokenHash=sha(randomUUID()),ref=sha(randomUUID());await cc.query('BEGIN');try{await cc.query('SET LOCAL ROLE civilization_auth_owner');await cc.query('INSERT INTO civilization_auth.account(account_id,civilization_id) VALUES($1,$2)',[account,person.civilization_id]);await cc.query("INSERT INTO civilization_auth.session(session_id,account_id,token_hash,login_method,issued_at,expires_at) VALUES($1,$2,$3,'civilization',clock_timestamp(),clock_timestamp()+interval '1 hour')",[cs,account,tokenHash]);await seedHandoff((q,p)=>cc.query(q,p),{sessionId:cs,tokenHash,ref,identity:person.civilization_id});await cc.query('INSERT INTO civilization_auth.persona_identity_binding(binding_id,account_id,civilization_id,persona_user_id,source_session_id,persona_session_id,verification_ref,verification_sha256,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[person.binding_id,account,person.civilization_id,person.persona_user_id,cs,ps,randomUUID(),sha(randomUUID()),randomUUID()]);assert.equal((await cc.query('COMMIT')).command,'COMMIT')}catch(e){await cc.query('ROLLBACK');throw e}
+ await pc.query('BEGIN');try{await pc.query('INSERT INTO auth.users(id,is_anonymous) VALUES($1,false)',[person.persona_user_id]);await pc.query("INSERT INTO auth.sessions(id,user_id,aal,not_after) VALUES($1,$2,'aal2',clock_timestamp()+interval '1 hour')",[ps,person.persona_user_id]);assert.equal((await pc.query('COMMIT')).command,'COMMIT')}catch(e){await pc.query('ROLLBACK');throw e}provider.register(person.persona_user_id,ps);return {ref,cs,ps,sub:person.persona_user_id}}
+ let phase='root_grant';try{
+ await issue(f.init);await issue(f.grant);
+ phase='manager_identity';const manager=await seed(f.manager,f.manager.civilization_session_id,f.manager.persona_session_id);
+ const managerToken=()=>provider.token(manager.sub,manager.ps);const rt=k=>createEnrollmentRuntime(k,{deployment:f.deployment,authConfig,personaConfig:cfg(k),civilizationConfig:cfg('civ'),Client});
+ async function enroll(e){await issue(e.issue);const r=committed(await rt('enroll').run({...e.input,accessToken:managerToken(),handoffRef:manager.ref}));assert.equal(r.management_operation_id,e.expected.management_operation_id);const x=await pc.query('SELECT count(*)::int AS n FROM persona_r37c_keys.authorization_consumption WHERE management_operation_id=$1',[e.expected.management_operation_id]);assert.equal(x.rows[0].n,1)}
+ phase='bootstrap_reuse';const existing=await readBootstrap(pc,cc);await reproduceSecondBootstrap(pc,existing);console.log('R37C_C_LIVE_SECOND_BOOTSTRAP_DENIED=PASS');const {bootstrap,identity,management}=existing;provider.register(management.sub,management.ps);
+ phase='key_enrollment';const managerKey=f.enroll(roles[0],existing.target);assert.deepEqual(managerKey.target,existing.target);await enroll(managerKey);
+ const subjects=[];for(const role of newRoles){const e=f.enroll(role),s=await seed(e.target,randomUUID(),randomUUID());await enroll(e);subjects.push({e,s})}
+ assert.deepEqual(await readBootstrap(pc,cc),existing);console.log('R37C_C_LIVE_BOOTSTRAP_REUSED=PASS');
+ phase='v4_appointment';const rtB=mode=>createAppointmentRuntime(mode,{deployment:f.deployment,manifestSha256:f.pin.manifest_sha256,managementPublicKey:managerKey.fixtureKey.publicKey,authConfig,personaConfig:cfg(mode),civilizationConfig:cfg('appointment_civ'),Client});
+ const out=[];for(const {e,s} of subjects){const t=now(),b={version:'persona-admin-applied-delivery-execution-appointment-v4',deployment:f.deployment,key_sha256:managerKey.expected.spki_sha256,event_id:randomUUID(),event_kind:'appoint',role_code:e.expected.role_code,subject_binding_id:e.target.binding_id,subject_civilization_id:e.target.civilization_id,subject_persona_user_id:e.target.persona_user_id,...identity,authorizing_event_id:bootstrap,revokes_event_id:null,approval_ref:randomUUID(),subject_operation_key_sha256:e.expected.spki_sha256,issued_at:t-1,expires_at:t+240},approval={body:b,signature:sign(null,appointmentBytes(b),managerKey.fixtureKey.privateKey).toString('base64url')},input={approval,accessToken:provider.token(management.sub,management.ps),handoffRef:management.ref};const p=await rtB('prepare').run(input);assert.equal(p.approval_ref,b.approval_ref);assert.equal(p.execution_authorized,false);const r=await rtB('execute').run(input);assert.equal(r.appointment_event_id,b.event_id);assert.equal(r.cleanup_confirmed,true);assert.equal(r.execution_authorized,false);
+ const x=e.expected;await pc.query('BEGIN');try{await pc.query('SET LOCAL ROLE persona_admin_storage_owner_v1');const {rows}=await pc.query('SELECT persona_admin.b_read_active_execution_v1($1,$2,$3,$4,$5,$6,$7,$8) AS value',[f.deployment,f.pin.manifest_sha256,x.spki_sha256,x.role_code,x.binding_id,x.civilization_id,x.persona_user_id,b.event_id]);assert.equal(rows[0].value.appointment_id,b.event_id);verifyActiveExecutionKey(rows[0].value.key,{deployment:f.deployment,role_code:x.role_code,binding_id:x.binding_id,civilization_id:x.civilization_id,persona_user_id:x.persona_user_id,spki_sha256:x.spki_sha256},now())}finally{await pc.query('ROLLBACK')}
+ out.push({role:e.expected.role_code.replace('applied_delivery_',''),key:e.fixtureKey,party:{...pick(e.target,['binding_id','civilization_id','persona_user_id']),appointment_id:b.event_id,operation_key_sha256:e.expected.spki_sha256,civilization_session_id:s.cs,persona_session_id:s.ps},ref:s.ref});}
+ assert.deepEqual(out.map(x=>x.role),['consumer','recovery_authorizer','recovery_executor']);
+ console.log('R37C_C_LIVE_FIXTURE_AB_ACTORS=PASS');
+ return Object.freeze({authConfig,subjects:out.map(({ref,...x})=>x),credentials(name,aal='aal2'){const x=out.find(y=>y.role===name);assert(x);return {persona_access_token:provider.token(x.party.persona_user_id,x.party.persona_session_id,aal),civilization_session_ref:x.ref}},verified:provider.verified,close:provider.close});
+ }catch(e){console.error('R37C_C_LIVE_SEED_PHASE='+phase+'|'+(e.code??'LOCAL'));await provider.close();throw e}
+}
