@@ -1,0 +1,6 @@
+import {readFileSync} from 'node:fs';import {pathToFileURL} from 'node:url';import {resolve} from 'node:path';
+// pg_dump generates a random psql restrict token. Normalize only the paired token,
+// never schema/ACL lines. A mismatched, duplicate or missing token fails closed.
+export function canonicalSchema(s){if(typeof s!=='string'||!s.endsWith('\n')||s.includes('\0'))throw Error('R37D_SCHEMA_INVALID');const lines=s.split('\n'),starts=lines.filter(l=>l.startsWith('\\restrict ')),ends=lines.filter(l=>l.startsWith('\\unrestrict '));if(starts.length!==1||ends.length!==1)throw Error('R37D_SCHEMA_RESTRICT_COUNT');const k=starts[0].slice(10);if(!/^[A-Za-z0-9]+$/.test(k)||ends[0]!==`\\unrestrict ${k}`||lines.indexOf(starts[0])>=lines.indexOf(ends[0]))throw Error('R37D_SCHEMA_RESTRICT_INVALID');return lines.map(l=>l===starts[0]?'\\restrict FIXED':l===ends[0]?'\\unrestrict FIXED':l).join('\n')}
+export function assertSchemaEqual(a,b){if(canonicalSchema(a)!==canonicalSchema(b))throw Error('R37D_SCHEMA_MISMATCH');return true}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){if(process.argv.length!==4)throw Error('R37D_SCHEMA_ARGS');assertSchemaEqual(readFileSync(process.argv[2],'utf8'),readFileSync(process.argv[3],'utf8'));console.log('R37D_BUSINESS_SCHEMA_EXACT=PASS')}
