@@ -1,0 +1,3 @@
+# R37D isolated service supervisor v1
+
+Fixture-only root launch management for the eight independent workers. The coordinator has only public permit keys, exact fixed socket endpoints, signed requests and fixture Auth configuration; it has no DB password or permit private key. `fixture-broker.mjs` is a trusted setup bridge, not a general service API. Fixed numeric UID/GID ranges must be unassigned, all source must be root-owned and manifest-pinned, and all workers must stop before cleanup. No production service installation or account changes. See the integrated design. `supervisor.test.mjs` uses actual Linux UID/GID and mock PG, not an AWS or real PG result. The derived AWS runner must independently pass all markers.

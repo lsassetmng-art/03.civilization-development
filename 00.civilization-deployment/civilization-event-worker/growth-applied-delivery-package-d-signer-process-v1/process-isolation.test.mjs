@@ -1,0 +1,48 @@
+// Linux kernel UID/GID isolation test; run only in a dedicated disposable root test container.
+import test from 'node:test';import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,writeFileSync,chmodSync,chownSync,rmSync,readFileSync,existsSync,cpSync,lstatSync,readdirSync,symlinkSync} from 'node:fs';
+import {spawn,spawnSync} from 'node:child_process';import {once} from 'node:events';import {generateKeyPairSync,createHash,randomUUID,verify} from 'node:crypto';import {dirname,join} from 'node:path';import {fileURLToPath} from 'node:url';
+import {fenceBytes} from '../growth-applied-delivery-package-c-destination-fence-v1/fence.mjs';
+const sha=b=>createHash('sha256').update(b).digest('hex');const own=dirname(fileURLToPath(import.meta.url));
+test('two independent signer processes, actual Linux access denial and one-time signing', {timeout:30000},async t=>{
+ assert.equal(process.getuid(),0,'disposable Linux root test environment required');
+ const root=mkdtempSync('/tmp/r37d-ipc-');chmodSync(root,0o755);const code=join(root,'code');mkdirSync(code,{mode:0o755});const parent=dirname(own);
+ // Copy only immutable test/runtime modules; never production credentials or working trees.
+ for(const e of readdirSync(parent,{withFileTypes:true}))if(e.isDirectory()&&(/^(growth-applied-delivery-|civilization-persona-private-binding-service-v1-pg18-compatibility$)/.test(e.name)))cpSync(join(parent,e.name),join(code,e.name),{recursive:true});
+ const ep=join(code,'growth-applied-delivery-package-d-signer-process-v1','process-fixture.mjs'),children=[];
+ const cmd=(uid,gid,groups,argv)=>['--reuid',String(uid),'--regid',String(gid),...(groups.length?['--groups',groups.join(',')]:['--clear-groups']),'--no-new-privs',process.execPath,ep,...argv];
+ const run=(uid,gid,groups,...argv)=>spawnSync('setpriv',cmd(uid,gid,groups,argv),{encoding:'utf8',timeout:15000,env:{PATH:'/usr/bin:/bin'}});
+ const call=(f,...argv)=>run(31103,31103,[31101,31102],...argv);
+ function fixture(side,uid){const d=join(root,side);mkdirSync(d,{mode:0o755});const secret=join(d,'secret'),sock=join(d,'socket');mkdirSync(secret,{mode:0o700});mkdirSync(sock,{mode:0o750});for(const p of [secret,sock])chownSync(p,uid,uid);const key=generateKeyPairSync('ed25519'),der=key.publicKey.export({format:'der',type:'spki'}),at=Math.floor(Date.now()/1000);const trustedConfig={deployment:'fixture',destination:side,permit_public_key_base64:der.toString('base64')};
+ const body={version:'r37c-c-destination-permit-v1',destination:side,deployment:'fixture',signing_key_sha256:sha(der),intent_id:randomUUID(),world:'business',event_id:randomUUID(),wire_sha256:'a'.repeat(64),stage:side==='persona'?'consume_intent':'write_source_receipt',operation_id:randomUUID(),operation_sha256:'b'.repeat(64),grant_id:null,grant_sha256:null,manifest_sha256:'c'.repeat(64),command_sha256:'d'.repeat(64),reservation_expires_at:at+100,reserved_at:at-1,fence_revision:1,fence_sha256:'e'.repeat(64),permit_id:randomUUID(),prior_operation_id:null,prior_nonexecution_sha256:null,issued_at:at,expires_at:at+60};const raw=fenceBytes('permit',body),q={operation_id:body.operation_id,canonical_sha256:sha(raw)},endpoint={path:join(sock,'s.sock'),uid,gid:uid,timeoutMs:3000};
+ const keyFile=join(secret,'key.pem'),config=join(secret,'config.json'),fixturePath=join(secret,'fixture.json'),ledger=join(secret,'admission'),client=join(d,'client.json');for(const [path,contents] of [[keyFile,key.privateKey.export({type:'pkcs8',format:'pem'})],[config,JSON.stringify({uid,gid:uid,socket:endpoint.path,key_file:keyFile,trusted:trustedConfig,database:{host:'127.0.0.1',port:23456,database:'fixture',user:'r37d_test_signer',password:'synthetic-only',ca:'fixture-ca'}})],[fixturePath,JSON.stringify({body,q})]]){writeFileSync(path,contents,{mode:0o600});chownSync(path,uid,uid)}writeFileSync(client,JSON.stringify({trustedConfig,endpoint,raw:raw.toString('base64')}),{mode:0o644});return {uid,body,q,raw,key,endpoint,keyFile,config,fixturePath,ledger,client};}
+ async function start(f){const p=spawn('setpriv',cmd(f.uid,f.uid,[],['server',f.config,f.fixturePath,f.ledger]),{env:{PATH:'/usr/bin:/bin'},stdio:['ignore','pipe','pipe']});children.push(p);await new Promise((resolve,reject)=>{const tm=setTimeout(()=>reject(Error('startup timeout')),4000);p.stdout.on('data',b=>{if(b.toString().includes('READY')){clearTimeout(tm);resolve()}});p.once('exit',c=>{clearTimeout(tm);reject(Error('startup exit '+c))});p.stderr.on('data',b=>{process.stderr.write(b);if(b.toString().includes('HOLD')){clearTimeout(tm);reject(Error('startup hold'))}})});return p}
+ try{const p=fixture('persona',31101),c=fixture('civilization',31102);await start(p);await start(c);
+ await t.test('actual distinct sockets and owners',()=>{for(const f of [p,c]){const s=lstatSync(f.endpoint.path);assert(s.isSocket());assert.equal(s.uid,f.uid);assert.equal(s.mode&0o777,0o660)}});
+ await t.test('issuer cannot read either secret key or DB config',()=>{for(const f of [p,c])for(const path of [f.keyFile,f.config])assert.match(call(f,'read',path).stdout,/READ_DENIED/)});
+ await t.test('signers cannot read each other secrets',()=>{assert.match(run(p.uid,p.uid,[],'read',c.keyFile).stdout,/READ_DENIED/);assert.match(run(c.uid,c.uid,[],'read',p.config).stdout,/READ_DENIED/)});
+ await t.test('outsider and opposite signer cannot access socket',()=>{for(const [uid,path] of [[31104,p.endpoint.path],[p.uid,c.endpoint.path]]){const r=run(uid,uid,[],'socket-denied',path);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/KERNEL_SOCKET_DENIED/)}assert(!existsSync(p.ledger));assert(!existsSync(c.ledger))});
+ await t.test('isolated runtime composition accepts only two distinct pinned endpoints',()=>{
+  const destinations=Object.fromEntries([p,c].map(f=>[f.body.destination,{...JSON.parse(readFileSync(f.client)).trustedConfig,control_public_key_base64:generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).toString('base64')} ]));
+  const cfg=(user,side)=>({host:'127.0.0.1',port:side==='persona'?21001:21002,database:side,user,password:'synthetic-'+user,ca:'fixture-ca'});
+  const config={commandConfig:{deployment:'fixture'},manifestSha256:'a'.repeat(64),authConfig:{},configs:{issuer:cfg('issuer','persona'),dispatch:cfg('dispatch','persona'),peer:cfg('peer','civilization'),relay:cfg('relay','civilization')},recoveryConfigs:{persona:cfg('p_read','persona'),civilization:cfg('c_read','civilization')},destinations,endpoints:{persona:p.endpoint,civilization:c.endpoint}};
+  const file=join(root,'runtime-config.json'),invoke=v=>{writeFileSync(file,JSON.stringify(v),{mode:0o644});return call(p,'compose',file)};
+  const good=invoke(config);assert.equal(good.status,0,good.stderr);assert.match(good.stdout,/COMPOSED/);
+  for(const bad of [{...config,signers:{}},{...config,endpoints:{...config.endpoints,civilization:p.endpoint}},{...config,endpoints:{...config.endpoints,civilization:{...c.endpoint,uid:p.uid}}},{...config,destinations:{...destinations,civilization:{...destinations.civilization,permit_public_key_base64:destinations.persona.permit_public_key_base64}}}])assert.equal(invoke(bad).status,2);
+  assert(!existsSync(p.ledger));assert(!existsSync(c.ledger));
+ });
+ await t.test('malformed requests never reach admission',()=>{for(const data of ['{"raw":"arbitrary"}\n',JSON.stringify({...p.q,extra:true})+'\n','x'.repeat(300),JSON.stringify(p.q)]){const r=call(p,'raw',p.endpoint.path,data);assert.equal(r.status,0);assert.match(r.stdout,/DENIED/)}assert(!existsSync(p.ledger))});
+ await t.test('issuer verifies both signatures with distinct pinned public keys',()=>{for(const f of [p,c]){const r=call(f,'client',f.client);assert.equal(r.status,0,r.stderr);assert(verify(null,f.raw,f.key.publicKey,Buffer.from(r.stdout.trim(),'base64url')));assert(existsSync(f.ledger))}});
+ await t.test('duplicate operation denied after successful admission',()=>{for(const f of [p,c])assert.equal(call(f,'client',f.client).status,2)});
+ await t.test('wrong key route cannot produce a signature',()=>{const file=join(root,'wrong.json'),j=JSON.parse(readFileSync(p.client));j.endpoint=c.endpoint;writeFileSync(file,JSON.stringify(j));assert.equal(call(p,'client',file).status,2)});
+ await t.test('unsafe key and config mode, symlink and UID mismatch fail at startup',async()=>{
+  const child=children[1];child.kill('SIGTERM');await once(child,'exit');assert(!existsSync(c.endpoint.path));
+  const launch=()=>run(c.uid,c.uid,[],'server',c.config,c.fixturePath,c.ledger);
+  chmodSync(c.keyFile,0o644);try{assert.equal(launch().status,2)}finally{chmodSync(c.keyFile,0o600)};
+  chmodSync(c.config,0o640);try{assert.equal(launch().status,2)}finally{chmodSync(c.config,0o600)};
+  const j=JSON.parse(readFileSync(c.config)),old=JSON.stringify(j),link=join(dirname(c.keyFile),'link.pem');symlinkSync(c.keyFile,link);try{writeFileSync(c.config,JSON.stringify({...j,key_file:link}));assert.equal(launch().status,2);writeFileSync(c.config,JSON.stringify({...j,uid:p.uid}));assert.equal(launch().status,2)}finally{writeFileSync(c.config,old);rmSync(link)};
+  await start(c);
+ });
+ await t.test('restart retains one-time admission in fixture and no retries',async()=>{const child=children[0];child.kill('SIGTERM');await once(child,'exit');assert(!existsSync(p.endpoint.path));await start(p);assert.equal(call(p,'client',p.client).status,2);});
+ }finally{for(const child of children)if(child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),new Promise(r=>setTimeout(r,1000))]);if(child.exitCode===null){child.kill('SIGKILL');await once(child,'exit')}}rmSync(root,{recursive:true,force:true})}
+});
