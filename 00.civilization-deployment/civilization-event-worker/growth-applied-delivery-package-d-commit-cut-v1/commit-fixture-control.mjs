@@ -1,0 +1,23 @@
+// Isolated fixture only. One ephemeral loopback endpoint, no credential/SQL payloads.
+import http from 'node:http';
+import {randomBytes,timingSafeEqual} from 'node:crypto';
+import assert from 'node:assert/strict';
+const need=(v,m)=>assert(v,'R37D_COMMIT_CONTROL_'+m);
+const keys=(v,ks)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).sort().join(',')===ks.slice().sort().join(',');
+const isId=x=>typeof x==='string'&&/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x)&&x!=='00000000-0000-0000-0000-000000000000';
+const side=x=>['persona','civilization'].includes(x),direction=x=>['toServer','toClient'].includes(x);
+const metaKeys=['side','operation_id','pid','xid'];
+const validMeta=v=>keys(v,metaKeys)&&side(v.side)&&isId(v.operation_id)&&Number.isInteger(v.pid)&&v.pid>0&&typeof v.xid==='string'&&/^[1-9][0-9]*$/.test(v.xid)&&BigInt(v.xid)<=18446744073709551615n;
+const same=(a,b)=>metaKeys.every(k=>a[k]===b[k]);
+export function validateCommitControl(v){need(keys(v,['port','token'])&&Number.isInteger(v.port)&&v.port>1024&&v.port<=65535&&typeof v.token==='string'&&/^[0-9a-f]{64}$/.test(v.token),'CONFIG');return v}
+export function createCommitControlClient(config){const c=validateCommitControl(config);const call=(path,v)=>new Promise((resolve,reject)=>{const b=Buffer.from(JSON.stringify(v));need(b.length<=1024,'REQUEST_SIZE');const q=http.request({host:'127.0.0.1',port:c.port,path,method:'POST',agent:false,headers:{authorization:'Bearer '+c.token,'content-type':'application/json','content-length':b.length},timeout:12000},r=>{let n=0,parts=[];r.on('data',x=>{n+=x.length;if(n>128)q.destroy(Error('CONTROL_SIZE'));else parts.push(x)});r.on('error',reject);r.on('end',()=>{try{need(r.statusCode===200,'STATUS');resolve(JSON.parse(Buffer.concat(parts,n)))}catch(e){reject(e)}})});q.on('error',reject);q.on('timeout',()=>q.destroy(Error('CONTROL_TIMEOUT')));q.end(b)});
+ return Object.freeze({async decide(v){need(validMeta(v),'META');const r=await call('/r37d-commit/decide',v);need(keys(r,['direction'])&&(r.direction===null||direction(r.direction)),'DECISION');return r.direction},async report(v){const r=await call('/r37d-commit/report',v);need(keys(r,['ok'])&&r.ok===true,'REPORT_ACK')}})
+}
+export async function openCommitFixtureControl({inspect}={}){need(typeof inspect==='function','INSPECT');const token=randomBytes(32).toString('hex');let plan=null,failed=false,busy=false,closed=false;const used=new Set();
+ const server=http.createServer({requestTimeout:10000,headersTimeout:5000},async(q,r)=>{const exp=Buffer.from('Bearer '+token),got=Buffer.from(q.headers.authorization??'');const reject=()=>{r.writeHead(403,{'connection':'close'});r.end()};if(closed||q.method!=='POST'||!['/r37d-commit/decide','/r37d-commit/report'].includes(q.url)||got.length!==exp.length||!timingSafeEqual(got,exp)||q.headers['content-type']!=='application/json'||busy||failed){reject();return}busy=true;try{let n=0,chunks=[];for await(const b of q){n+=b.length;need(n<=1024,'SIZE');chunks.push(b)}const v=JSON.parse(Buffer.concat(chunks,n));let out;
+ if(q.url.endsWith('/decide')){need(validMeta(v),'META');if(!plan){out={direction:null}}else{need(plan.state==='planned'&&plan.side===v.side&&plan.operation_id===v.operation_id,'PLAN_MATCH');plan.state='checking';const ev=await inspect(Object.freeze({...v}));const t=v.side==='persona'?ev?.p:ev?.b;need(t?.pid===v.pid&&t.xid===v.xid&&typeof t.started==='string'&&t.started.length>0,'INDEPENDENT_IDENTITY');plan.evidence=ev;plan.meta=v;plan.state='armed';out={direction:plan.direction}}}
+ else{need(keys(v,[...metaKeys,'direction','blockedBytes','cut'])&&plan?.state==='armed'&&same(v,plan.meta)&&v.direction===plan.direction&&v.cut===true&&Number.isSafeInteger(v.blockedBytes)&&v.blockedBytes>0,'CUT_PROOF');plan.cut=v;plan.state='reported';out={ok:true}}
+ const body=JSON.stringify(out);r.writeHead(200,{'content-type':'application/json','content-length':Buffer.byteLength(body),'connection':'close'});r.end(body)
+ }catch{failed=true;reject()}finally{busy=false}});
+ await new Promise((r,j)=>{server.once('error',j);server.listen(0,'127.0.0.1',r)});const config=validateCommitControl({port:server.address().port,token});return Object.freeze({config,plan(v){need(!closed&&!failed&&!busy&&!plan&&keys(v,['side','operation_id','direction'])&&side(v.side)&&isId(v.operation_id)&&direction(v.direction)&&!used.has(v.operation_id),'PLAN');used.add(v.operation_id);plan={...v,state:'planned'}},result(){need(!closed&&!failed&&!busy&&plan?.state==='reported','RESULT');const r={evidence:plan.evidence,cut:plan.cut};plan=null;return r},async close(){if(closed)return;closed=true;await new Promise(r=>server.close(r))}})
+}

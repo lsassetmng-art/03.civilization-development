@@ -1,0 +1,3 @@
+# R37D independent-service COMMIT cut isolated fixture
+
+Re-derive only from the pinned successful write-fault runner. No operational service or SQL modification. The fixture supervisor uses dedicated probe entry points for dispatch and relay; fixed SQL, UID isolation, TLS validation and prior proof chain remain. All fixture cases must verify independent DB transaction and row evidence. The new 4 COMMIT cuts and 36-row recovery are AWS gates, not local successes. Stop competition and UI remain separate gates. The prior and local TAP logs are evidence, not substitutes for real PG17. No production deployment.
