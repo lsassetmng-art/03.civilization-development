@@ -1,0 +1,20 @@
+// Run explicitly on disposable Linux test host as root, not from Termux or production.
+import {test} from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,mkdirSync,chownSync,chmodSync,rmSync,lstatSync} from 'node:fs';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
+const script=fileURLToPath(new URL('./ipc-linux-fixture.mjs',import.meta.url));
+const env={PATH:'/usr/bin:/bin:/usr/local/bin',LC_ALL:'C'};
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+function start(uid,gid,groups,args){const p=spawn('setpriv',[`--reuid=${uid}`,`--regid=${gid}`,`--groups=${groups}`,process.execPath,script,...args],{env});let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);const exit=new Promise((r,j)=>{p.once('error',j);p.once('exit',(code,signal)=>r({code,signal,out,err}))});return {p,exit,out:()=>out}}
+async function waitFor(check){for(let i=0;i<100;i++){if(check())return;await delay(30)}throw Error('WAIT_GATE')}
+const dir=mkdtempSync('/tmp/r37e-ipc-proof-');chmodSync(dir,0o755);mkdirSync(dir+'/d');chownSync(dir+'/d',31401,31401);chmodSync(dir+'/d',0o750);const path=dir+'/d/stage.sock';
+const client=(kind)=>start(31402,31402,'31401,31402',['client',path,kind]);const raw=(kind)=>start(31402,31402,'31401,31402',['raw',path,kind]);
+test('real Linux UDS: distinct process identities, DAC and loss handling',async t=>{assert.equal(process.getuid(),0);const server=start(31401,31401,'31401',['server',path,'slow']);try{await waitFor(()=>server.out().includes('READY'));await t.test('socket owner and mode',()=>{const s=lstatSync(path);assert(s.isSocket());assert.equal(s.uid,31401);assert.equal(s.gid,31401);assert.equal(s.mode&0o7777,0o660)});await t.test('authorized preflight',async()=>{const r=await client('preflight').exit;assert.equal(r.code,0,r.err);assert.equal(r.out.trim(),'true')});await delay(100);
+ await t.test('twenty sequential preflights without retries',async()=>{const r=await client('sequence').exit;assert.equal(r.code,0,r.err);assert.match(r.out,/SEQUENCE=PASS/)});await delay(100);
+ await t.test('authorized execution',async()=>{const r=await client('execute').exit;assert.equal(r.code,0,r.err);assert.equal(JSON.parse(r.out).status,'COMMITTED_ACK_HOLD')});await delay(100);
+ await t.test('unprivileged outsider rejected by kernel',async()=>{const r=await start(31403,31403,'31403',['raw',path,'execute']).exit;assert.match(r.out,/ERROR=EACCES/);assert.equal((server.out().match(/EXECUTE=/g)||[]).length,1)});
+ await t.test('wrong process identity denied by E constructor',async()=>{const r=await start(31403,31403,'31401,31403',['client',path,'execute']).exit;assert.notEqual(r.code,0);assert.equal((server.out().match(/EXECUTE=/g)||[]).length,1)});
+ await t.test('trailing frame rejected before execute',async()=>{await raw('trailing').exit;await delay(100);assert.equal((server.out().match(/EXECUTE=/g)||[]).length,1)});
+ await t.test('partial frame rejected before execute',async()=>{await raw('partial').exit;await delay(100);assert.equal((server.out().match(/EXECUTE=/g)||[]).length,1)});
+ await t.test('lost response does not queue or retry',async()=>{const lost=raw('drop');await waitFor(()=>server.out().includes('EXECUTE=2'));await lost.exit;const r=await client('execute').exit;assert.equal(r.code,0,r.err);assert.equal(JSON.parse(r.out).status,'SERVICE_UNKNOWN_HOLD');await delay(1100);assert.equal((server.out().match(/EXECUTE=/g)||[]).length,2)});
+ await t.test('subsequent independent preflight',async()=>{const r=await client('preflight').exit;assert.equal(r.code,0,r.err);assert.equal(r.out.trim(),'true')});await delay(100);
+ await t.test('graceful close drains active work',async()=>{const c=client('execute');await waitFor(()=>server.out().includes('EXECUTE=3'));server.p.kill('SIGTERM');const r=await c.exit;assert.equal(JSON.parse(r.out).status,'SERVICE_UNKNOWN_HOLD');const s=await server.exit;assert.equal(s.code,0,s.err);assert.match(s.out,/CLOSED/)});
+ }finally{if(server.p.exitCode===null){server.p.kill('SIGTERM');await server.exit}rmSync(dir,{recursive:true,force:true})}});
