@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+cd "$1"
+pgbin="$PWD/pgbin"
+for c in postgres initdb pg_ctl psql; do [[ -x "$pgbin/$c" ]] && "$pgbin/$c" --version | grep -Eq '17\.11([[:space:]]|$)' || { echo "HOLD=PG17_$c"; exit 2; }; done
+command -v openssl >/dev/null
+nodebin=$(command -v node || :)
+[[ -n "$nodebin" ]] || { echo HOLD=NODE_MISSING; exit 2; }
+# Use only an existing pg package at an explicit deployment location. Never install packages.
+pgmod=''
+for d in /home/civilization/03.civilization-development/01.civilization-os/civilization-os-web /home/civilization/.r28-day/03.civilization-development/01.civilization-os/civilization-os-web /home/civilization/03.civilization-development/00.civilization-deployment/civilization-event-worker /home/civilization/.r28-day/03.civilization-development/00.civilization-deployment/civilization-event-worker; do
+  [[ -f "$d/node_modules/pg/package.json" ]] || continue
+  pgmod=$("$nodebin" -e 'const fs=require("fs"),p=require("path"),d=process.argv[1];try{const root=fs.realpathSync(p.join(d,"node_modules/pg")),v=JSON.parse(fs.readFileSync(p.join(root,"package.json"),"utf8")).version;if(!["8.16.3","8.23.1"].includes(v))process.exit(2);const f=require.resolve(root);if(!f.startsWith(root+"/"))process.exit(2);if(typeof require(f).Client!=="function")process.exit(2);process.stdout.write(f)}catch{process.exit(2)}' "$d") || { echo HOLD=EXISTING_PG_PACKAGE_VERSION_OR_LOAD; exit 2; }
+  [[ -z "$pgmod" ]] || break
+done
+[[ -n "$pgmod" ]] || { echo HOLD=EXISTING_NODE_PG_NOT_FOUND; exit 2; }
+echo EXISTING_NODE_PG=PASS
+"$nodebin" -e 'console.log("NODE="+process.version); console.log("PG_CLIENT="+require(process.argv[1]).Client.name)' "$pgmod"
+[[ $(df -Pk . | awk 'END{print $4}') -ge 262144 ]] || { echo HOLD=DISK; exit 2; }
+[[ $(awk '/MemAvailable:/{print $2}' /proc/meminfo) -ge 131072 ]] || { echo HOLD=MEMORY; exit 2; }
+mkdir -m 700 socket
+sock="$PWD/socket"
+port=$("$nodebin" -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
+[[ $port =~ ^[0-9]+$ ]]
+started=0
+cleanup(){ rc=$?; trap - EXIT; if [[ $started == 1 ]]; then if "$pgbin/pg_ctl" -D "$PWD/db" -m immediate -w stop >stop.log 2>&1; then echo ISOLATED_CLUSTER_STOP=PASS; else echo HOLD=ISOLATED_CLUSTER_STOP_FAILED; exit 99; fi; fi; if [[ $rc != 0 ]]; then echo "HOLD=REMOTE_TEST_FAILED_$rc"; fi; exit "$rc"; }
+trap cleanup EXIT
+trap 'echo "REMOTE_TEST_ERROR_LINE=$LINENO"' ERR
+trap 'exit 130' INT; trap 'exit 143' TERM HUP
+"$pgbin/initdb" -D db -U civilization --encoding=UTF8 --locale=C --auth-local=trust --auth-host=scram-sha-256 >init.log 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' -keyout server.key -out server.crt >cert.log 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=wrong -keyout wrong.key -out wrong.crt >>cert.log 2>&1
+chmod 600 server.key wrong.key
+cat >> db/postgresql.conf <<CONF
+listen_addresses='127.0.0.1'
+port=$port
+unix_socket_directories='$sock'
+unix_socket_permissions=0700
+ssl=on
+ssl_cert_file='$PWD/server.crt'
+ssl_key_file='$PWD/server.key'
+shared_buffers='16MB'
+max_connections=16
+log_statement='none'
+CONF
+cat > db/pg_hba.conf <<HBA
+local all civilization trust
+hostssl r37e_flow r37e_flow_login 127.0.0.1/32 scram-sha-256
+HBA
+"$pgbin/pg_ctl" -D "$PWD/db" -l "$PWD/postgres.log" -w start >start.log 2>&1
+started=1
+psql(){ "$pgbin/psql" -X -qAt -v ON_ERROR_STOP=1 -h "$sock" -p "$port" -U civilization "$@"; }
+psql -d postgres -c 'CREATE ROLE civilization_auth_owner NOLOGIN NOINHERIT; CREATE ROLE civilization_auth_runtime NOLOGIN NOINHERIT; CREATE ROLE civilization_auth_oauth_issuer_v1 NOLOGIN NOINHERIT; CREATE ROLE civilization_oauth_flow_owner NOLOGIN NOINHERIT; CREATE ROLE civilization_oauth_flow_runtime_v1 NOLOGIN NOINHERIT;' >setup.log 2>&1
+psql -d postgres -c 'CREATE DATABASE r37e_flow OWNER civilization_auth_owner' >>setup.log 2>&1
+while read -r f gate; do
+ psql -d r37e_flow -c "SET ROLE civilization_auth_owner; SET civilization.$gate='yes'" -f "baseline/$f" >>setup.log 2>&1
+ done <<'BASELINE'
+r22_r102_civilization_auth_foundation.sql auth_schema_approved
+r22_r103_civilization_auth_runtime.sql auth_runtime_approved
+r22_r104_auth_security.sql auth_security_approved
+r22_r115_os_handoff.sql auth_handoff_approved
+r22_r119_os_handoff_session.sql auth_handoff_session_approved
+r22_r124_c2b1_handoff_revision.sql auth_handoff_revision_approved
+r22_r124_session_rotation.sql auth_session_rotation_approved
+identity-binding.sql auth_persona_binding_approved
+BASELINE
+psql -d r37e_flow -c "SET ROLE civilization_auth_owner; SET civilization.auth_oauth_session_approved='yes'" -f oauth-session.sql >>setup.log 2>&1
+echo OAUTH_BASELINE_INSTALL=PASS
+psql -d r37e_flow -c 'CREATE SCHEMA civilization_oauth_flow AUTHORIZATION civilization_oauth_flow_owner; REVOKE ALL ON SCHEMA civilization_oauth_flow FROM PUBLIC;' >>setup.log 2>&1
+if psql -d r37e_flow -c 'SET ROLE civilization_oauth_flow_owner' -f oauth-flow.sql >deny.log 2>&1; then echo HOLD=UNAPPROVED_INSTALL; exit 2; fi
+grep -q OAUTH_FLOW_INSTALL_DENIED deny.log
+[[ $(psql -d r37e_flow -c "SELECT to_regclass('civilization_oauth_flow.request_v1') IS NULL") == t ]]
+if ! psql -d r37e_flow -c "SET ROLE civilization_oauth_flow_owner; SET civilization.oauth_flow_install_approved='yes'" -f oauth-flow.sql >>setup.log 2>&1; then grep -E 'ERROR:|CONTEXT:' setup.log | tail -4 | cut -c1-180; exit 2; fi
+if psql -d r37e_flow -c "SET ROLE civilization_oauth_flow_owner; SET civilization.oauth_flow_install_approved='yes'" -f oauth-flow.sql >deny.log 2>&1; then echo HOLD=REINSTALL; exit 2; fi
+echo FLOW_INSTALL_GATE_AND_ROLLBACK=PASS
+password=$(openssl rand -hex 32); key=$(openssl rand -hex 32)
+printf "CREATE ROLE r37e_flow_login LOGIN NOINHERIT PASSWORD '%s';\nGRANT civilization_oauth_flow_runtime_v1 TO r37e_flow_login WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;\n" "$password" | psql -d r37e_flow >>setup.log 2>&1
+printf '%s\n%s\n' "$password" "$key" | "$nodebin" -e 'const fs=require("fs");const [pgModule,port,socket,psql]=process.argv.slice(1),[password,key]=fs.readFileSync(0,"utf8").trim().split("\n");fs.writeFileSync("config.json",JSON.stringify({pgModule,port:Number(port),socket,psql,password,key}),{mode:0o600})' "$pgmod" "$port" "$sock" "$pgbin/psql"
+unset password key
+"$nodebin" --dns-result-order=ipv4first real-flow.mjs
+"$pgbin/pg_ctl" -D "$PWD/db" -m fast -w stop >restart.log 2>&1; started=0
+"$pgbin/pg_ctl" -D "$PWD/db" -l "$PWD/postgres.log" -w start >>restart.log 2>&1; started=1
+"$nodebin" --dns-result-order=ipv4first real-flow.mjs restart
+echo PG17_OAUTH_FLOW=PASS_ISOLATED
