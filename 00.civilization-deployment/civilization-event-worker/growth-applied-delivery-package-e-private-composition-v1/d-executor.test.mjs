@@ -1,0 +1,13 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync} from 'node:crypto';
+import {createDStageExecutor} from './d-executor.mjs';
+import {roleNames} from '../growth-applied-delivery-package-d-service-transport-v1/role-ipc.mjs';
+const fields=['reviewPublicKey','approvalPublicKey','sourceObservationPublicKey','receiverObservationPublicKey','receiptPublicKey','intentPublicKey','completionPublicKey'];
+const sides=['persona','civilization'];
+const key=()=>generateKeyPairSync('ed25519');
+const cfg=()=>({commandConfig:{deployment:'r37e-test',...Object.fromEntries(fields.map(f=>[f,key().publicKey.export({type:'spki',format:'pem'})]))},manifestSha256:'a'.repeat(64),authConfig:{issuer:'https://fixture.example.invalid/auth/v1',apiKey:'sb_publishable_fixturekey1234567890',ca:'fixture-ca-not-used',timeoutMs:500},destinations:Object.fromEntries(sides.map(s=>[s,{deployment:'r37e-test',destination:s,permit_public_key_base64:key().publicKey.export({type:'spki',format:'der'}).toString('base64'),control_public_key_base64:key().publicKey.export({type:'spki',format:'der'}).toString('base64')}])) ,roleEndpoints:Object.fromEntries(roleNames.map(k=>[k,{path:'/nonexistent/r37e/'+k+'/s',uid:31301,gid:31301}])),signerEndpoints:Object.fromEntries(sides.map(k=>[k,{path:'/nonexistent/r37e/'+k+'/s',uid:31301,gid:31301,timeoutMs:500}]))});
+test('exact production constructor rejects missing and browser-supplied fields',()=>{assert.throws(()=>createDStageExecutor());assert.throws(()=>createDStageExecutor({...cfg(),request:{}}));});
+test('wrong deployment and manifest rejected before any connection',()=>{const a=cfg();a.commandConfig.deployment='bad/name';assert.throws(()=>createDStageExecutor(a));const b=cfg();b.manifestSha256='wrong';assert.throws(()=>createDStageExecutor(b));});
+test('private key cannot be used as public deployment key',()=>{const a=cfg();a.commandConfig.reviewPublicKey=key().privateKey.export({type:'pkcs8',format:'pem'});assert.throws(()=>createDStageExecutor(a));});
+test('D topology must exist and use separate non-root role identities',()=>{assert.throws(()=>createDStageExecutor(cfg()));});
