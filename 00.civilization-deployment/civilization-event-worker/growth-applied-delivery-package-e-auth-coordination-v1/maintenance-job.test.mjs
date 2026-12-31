@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {runAuthMaintenance} from './maintenance-job.mjs';
+test('one bounded batch per role',async()=>{let calls=[];assert.deepEqual(await runAuthMaintenance({coord:{purge:n=>{calls.push(n);return{rate:0,proof:1,browser:2}}},flow:{purge:n=>{calls.push(n);return 2}},limit:2}),{coord:'PASS',flow:'PASS'});assert.deepEqual(calls,[2,2])});
+test('unknown commit does not retry or skip other role',async()=>{let n=0;assert.deepEqual(await runAuthMaintenance({coord:{purge:()=>{n++;throw Error('unknown')}},flow:{purge:()=>{n++;return 0}}}),{coord:'HOLD',flow:'PASS'});assert.equal(n,2)});
+test('malformed result and oversized batch denied',async()=>{assert.deepEqual(await runAuthMaintenance({coord:{purge:()=>({rate:1001,proof:0,browser:0})},flow:{purge:()=>-1}}),{coord:'HOLD',flow:'HOLD'});await assert.rejects(runAuthMaintenance({coord:{purge(){}},flow:{purge(){}},limit:1001}))});

@@ -1,0 +1,48 @@
+# R124 D4 R37E — 認証入口・ブラウザ世代競合制御 R1
+
+## 1. 原本・責任範囲
+
+- Parent `0f1ad47ade3ff55a1820e25e3050972692bcfd04`, isolated branch `work/r124-d4-r37e-oauth-http-20261231`. GitHub read-only comparison: identical. Existing `oauth-flow.sql` Git blob `f4bd61c93fab016f432bd38a4c8b1074aef26718` confirmed byte-identical to frozen PG17 runner input. Prior report shows 488 Node test executions passed and no production deployment. No modifications to the existing HTTP/flow/provider/auth-owner packages.
+- CivilizationOS authentication owner alone owns browser generation creation, credential validation, session issuance/revocation and reconciliation. The gateway owns source identity, HMAC proof generation and outer abuse mitigation. New SQL provides shared, durable control state and role-specific functions, not identity or authorization. R37E does not introduce an independent login owner. PersonaOS and AIWorkerOS remain downstream consumers, not source of CivilizationOS identity.
+- This package is an unmounted implementation and an isolated PG17 acceptance runner. No real gateway, browser bootstrap, credential owner integration, provider traffic, UI test, timer installation, production migration or Git write is authorized. No SQL executed during local preparation.
+
+## 2. Ingress and rate admission
+
+`ingress-admission.mjs` defines the v2 proof contract. Canonical HTTPS origin, exact method/path/query, timestamp, trusted source hash and 256-bit unique nonce are HMAC-bound. Verify before using source; `X-Forwarded-For` and arbitrary client source headers are ignored. Gateway must remove supplied v1/v2 proof headers, mint unique proof from trusted transport, and prevent direct access to the owner; trusted reverse proxy URL normalization must agree with owner. Gateway v2 signer, rotation and trusted source derivation are not installed here. Do not downgrade to v1 after v2 rejection. A separate server-owned browser epoch is needed for the lifecycle; the gateway source is not a browser/user identity.
+
+`auth-coordination.sql`: fixed-minute counter with a shared global cap (60 admitted attempts/minute including route denials/replays after initial validation) and route/source caps (login 5, signup 3, start 6, callback 12, logout 6, continue 12, session 30, documents 12). Global row is always locked first. Replay nonce digest is unique for all routes/sources; DB clock independently checks freshness (-30/+5 seconds). Denials commit consumed counters, not rollback. At most 60 new proof/source entries per minute under trusted admission; window edges permit short bursts. These numeric limits are design-review inputs, not measured production capacity; shared global limit can affect legitimate traffic during attack. Outer WAF/rate limiting and capacity/load policy review required. No automatic creation of arbitrary source buckets after global limit. Proof hash and counters only, no raw credentials/codes/IP. Use route-specific response contract and avoid raw proof in logs. No runtime ability to bypass the cap or select SQL.
+
+## 3. Browser epoch and operation state
+
+The lifecycle role is accessible only to the authentication owner, never public clients or gateway. The owner must establish a high-entropy, authenticated, stable browser epoch before any credential mutation; no per-tab independent issuance, no implicit open on missing/malformed cookie, no reuse of a digest after purge. Bootstrap must be coordinated and admission-limited, and stale/cross-generation responses must be rejected. The epoch expires after 24 h; max 32 unique attempts per epoch. No username, provider token or raw session token stored. Existing formal session TTL remains independently controlled. Each operation gets a unique digest before execution; owner must bind it to signed OAuth context and request. Neither a verified ingress proof nor an epoch is proof of identity.
+
+| Current | Operation | Next |
+|---|---|---|
+| absent | trusted `open_v1`, fresh epoch | ready |
+| ready | `begin_v1` oauth | pending |
+| ready | `begin_v1` password/signup | running |
+| pending | exact `dispatch_oauth_v1` within 300s and epoch TTL | running |
+| pending | exact `cancel_pending_v1`, no credential dispatch | ready |
+| expired pending (never dispatched) | new unique `begin_v1` before epoch expires | pending/running |
+| running | `settle_v1` authoritative no-effect evidence | ready |
+| running | `settle_v1` issued with exact session-token hash | active |
+| running | `settle_v1` uncertain | uncertain |
+| active | `retire_v1` after exact session revocation is authoritatively confirmed | retired |
+
+All same-epoch transitions serialize using row locks/conditional update. Attempt IDs cannot be reused while epoch record exists. `running`, `uncertain`, `active`, `retired` reject new issuance; expiry alone never unlocks running/uncertain/active. Settle calls are trusted owner assertions, not proof of successful DB credential mutation by themselves. Generic HTTP 400/503 is not no-effect evidence. Never replay credential mutation or assume logout on unknown response. After owner commit uncertainty preserve fence and reconcile against authoritative auth DB before opening any new generation. Retired epoch never reopened. Running/uncertain/active records are deliberately retained until a separate audited reconciliation path is complete; expiry alone is not sufficient. Browser cookie generation/confirmation, exact response ordering, lost-response recovery, logout with DB proof, and cross-epoch semantics must be implemented and verified before public route mounting. This SQL does not claim cross-generation or end-to-end browser safety in isolation.
+
+## 4. DB roles / maintenance
+
+Four new NOLOGIN roles: coordination owner, admit, lifecycle, coordination maintenance. A fifth role `civilization_oauth_flow_maintenance_v1` invokes only the frozen owner-only flow purge via a new SECURITY DEFINER wrapper `maintenance_purge_v1`, pinned to original purge body MD5 `88788b967dbbfc0a9fb5d79ee6354a87`. Original `put_v1`, `take_v1` and `purge_v1` unchanged. Admission/lifecycle/maintenance roles have no direct table or other auth/flow function privileges. RLS FORCE, fixed function body pins (9), search path, independent login identities and TLS PG17 port. Commit acknowledgement loss returns HOLD; no blind retry. No shared owner credentials for cleanup. No direct production DB configuration is included.
+
+`maintenance-job.mjs`: one bounded invocation per independent purge port, both attempted even if one fails; returns status only, no automatic retry or log secrets. Counters/proofs retained for at least 24h; expired ready/pending/retired epochs retained at least another 24h, cascade bounded by max 32 attempts/epoch. Active/running/uncertain not purged. Existing flow purge keeps 24h after expiry. Proposed scheduler cadence 15 minutes and batch 250 per role, subject to production capacity and backlog review. Actual timer/service, alerts, custody and authoritative unresolved-record reconciliation are deployment gates, not claimed complete. Scheduler must avoid overlapping invocations, enforce restricted service identity, and alert on HOLD/backlog. No timer is installed by this package.
+
+## 5. Verification and rollback
+
+Local Node tests: prior flow 55/55 and new 32/32 (17 ingress, 12 DB port, 3 maintenance), 87 executions; previous upload 488/488 preserved, not rerun in full. SQL body hash/static checks and original baseline pins verified. SQL server execution not available locally. First generated SSM request exceeded existing size limit; no AWS call occurred. The candidate was discarded for deployment, unchanged original payload retained, remote-only subset rebuilt from verified input after local tests. Tests remain in local payload, remote receives only required SQL, runtime and actual acceptance files, its own manifest and SHA256. Final script syntax, payload and request size self-test PASS.
+
+AWS runner uses same pinned instance, deployment role, existing private PG17 rehearsal binary, root lock, memory gate, safe cleanup and prior successful command receipt check as previous flow runner. New isolated cluster only; preserves installed auth baseline, rechecks original flow TLS/ACL/restart against newly added maintenance grants, then new coordination install denial/rollback, replay/source/global concurrency, four real process mixed operation exclusivity, expired pending, no-effect replay, real commit with client ACK withheld (not physical network cut), rollback reacquire, role separation, bounded purge, restart fence. Actual provider/session owner mutations not dispatched by these tests. Dev pause requires explicit `--run-dev-pause`, limited to AIWorkerOS only if memory is insufficient, restore/verify original service state even on failure. Prior command and cleanup must be proven; unknown submission must not be resent. No Git write. Failed isolated SQL installation rolls back and isolated fixture is discarded; production remains unchanged. If SSM failure or cleanup failure, HOLD, inspect returned report, do not blindly rerun.
+
+## 6. Remaining gates
+
+After isolated success, persist actual SQL/runner/result and integration code, wire owner gateway proof and browser epoch lifecycle across all mutation routes, implement authoritative reconciliation and logout proof, real scheduler setup with custody, approved identity mappings/new OAuth registration, real provider tests, full Next.js build and AWS mobile UI test (not smoke), Persona real session/signing custody, R37E admin UI and final release. This stage does not authorize public exposure or modify prior milestones. RELEASE_GATE=HOLD.
