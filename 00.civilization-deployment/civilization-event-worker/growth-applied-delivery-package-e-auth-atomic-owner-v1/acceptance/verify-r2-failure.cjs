@@ -1,0 +1,7 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const CID='99dc8fca-8863-4fea-aacf-107ffe89536f',MAN='a2655ec5c27eb4db914d9e6641434d59306ab581da139308390c833ed715dfe3';
+const TRACE='ATOMIC_TEST_FAILURE_STAGE=PASSWORD|CLASS=PORT_HOLD|LOC=8:73,9:28,18:28|TRACE=DEPENDENCIES:42501';
+function verify(r,target){assert.equal(r.CommandId,CID);assert.equal(r.InstanceId,target);assert.equal(r.DocumentName,'AWS-RunShellScript');assert.equal(r.Status,'Failed');assert.equal(r.ResponseCode,2);const lines=String(r.StandardOutputContent||'').split(/\r?\n/);for(const marker of ['REMOTE_EXECUTED_MANIFEST_SHA256='+MAN,'ATOMIC_INSTALL_ROLLBACK_AND_LEGACY_GATE=PASS','ATOMIC_LEGAL_FIXTURE_ROLE_SEPARATION=PASS',TRACE,'REMOTE_TEST_ERROR_LINE=112','ISOLATED_CLUSTER_STOP=PASS','R23_DEV_SERVICES_RESTORED=PASS','PRIVATE_RUNTIME_UNCHANGED=PASS','REMOTE_CLEANUP=PASS'])assert.equal(lines.filter(x=>x===marker).length,1);assert.equal(lines.filter(x=>x.startsWith('ATOMIC_TEST_FAILURE_STAGE=')).length,1);assert.ok(!lines.includes('ATOMIC_PASSWORD_AND_EXACT_REVOCATION=PASS'));assert.ok(!lines.includes('PG17_AUTH_ATOMIC_OWNER=PASS_ISOLATED'));return true}
+if(require.main===module){try{verify(JSON.parse(fs.readFileSync(process.argv[2],'utf8')),process.argv[3]);console.log('R2_TERMINAL_CLEANUP_AND_DEPENDENCY_42501=PASS')}catch{console.log('HOLD=R2_TERMINAL_EVIDENCE_MISMATCH');process.exitCode=2}}
+module.exports={verify};
