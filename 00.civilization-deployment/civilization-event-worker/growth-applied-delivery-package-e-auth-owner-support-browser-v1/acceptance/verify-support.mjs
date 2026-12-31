@@ -1,0 +1,2 @@
+import fs from 'node:fs';import {createHash} from 'node:crypto';import assert from 'node:assert/strict';
+const lines=fs.readFileSync('support-pins.txt','utf8').trim().split('\n');assert.equal(lines.length,7);for(const line of lines){const [hash,file]=line.split('  '),b=fs.readFileSync(file);assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),hash)}console.log('SUPPORT_GIT_BLOB_PINS=PASS_7');
