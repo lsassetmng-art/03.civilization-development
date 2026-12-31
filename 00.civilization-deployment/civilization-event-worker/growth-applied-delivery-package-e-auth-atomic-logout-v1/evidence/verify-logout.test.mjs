@@ -1,0 +1,4 @@
+import fs from 'node:fs';import test from 'node:test';import assert from 'node:assert/strict';import {verifyLogout} from './verify-logout.mjs';
+const sql=fs.readFileSync(new URL('./auth-atomic-logout.sql',import.meta.url),'utf8');
+test('canonical logout migration',()=>assert.equal(verifyLogout(sql),true));
+for(const [name,mutation] of [['unapproved gate',s=>s.replace('AUTH_LOGOUT_INSTALL_DENIED','OTHER')],['extra declaration',s=>s.replace('DECLARE r','DECLARE x text; DECLARE r')],['old grant',s=>s.replace('REVOKE EXECUTE ON FUNCTION civilization_auth.revoke_session','GRANT EXECUTE ON FUNCTION civilization_auth.revoke_session')],['no retirement',s=>s.replace("'retired',NULL","'active',NULL")],['no receipt match',s=>s.replace('session_hash=p_hash','session_hash IS NOT NULL')],['missing transaction',s=>s.replace('COMMIT;','')]])test(name+' rejected',()=>assert.throws(()=>verifyLogout(mutation(sql))));
