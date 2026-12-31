@@ -1,0 +1,11 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import {verifyStructure,verifyCanonical,statements} from './verify-epoch-structure.mjs';
+const sql=fs.readFileSync(new URL('auth-epoch-authority.sql',import.meta.url),'utf8');
+test('canonical repaired migration',()=>assert.equal(verifyCanonical(sql),true));
+test('R1 replacement-string expansion reproduces duplicated suffix',()=>{const at=" IF coalesce(p_evidence,'') !~ '^[0-9a-f]{64}$' THEN RETURN NULL; END IF;";const suffix=sql.slice(sql.indexOf('CREATE FUNCTION civilization_auth_coord.consume_epoch_v1('));const corrupt=sql.replace(at,()=>" IF coalesce(p_evidence,'') !~ '^[0-9a-f]{64}"+suffix.slice(suffix.indexOf('(p_approval text'))+' THEN RETURN NULL; END IF;');assert.throws(()=>verifyStructure(corrupt))});
+test('reject second COMMIT',()=>assert.throws(()=>verifyStructure(sql+'COMMIT;\n')));
+test('reject duplicate function even if body pin updated',()=>assert.throws(()=>verifyStructure(sql.replace('COMMIT;',()=>sql.slice(sql.indexOf('CREATE FUNCTION civilization_auth_coord.consume_epoch_v1('),sql.indexOf('REVOKE ALL ON civilization_auth_coord.epoch_approval_v1'))+'COMMIT;'))));
+test('reject premature function delimiter',()=>assert.throws(()=>verifyStructure(sql.replace('DECLARE a civilization_auth_coord.epoch_approval_v1%ROWTYPE; n bigint;',()=>'$f$; DECLARE a civilization_auth_coord.epoch_approval_v1%ROWTYPE; n bigint;'))));
+test('reject truncated suffix',()=>assert.throws(()=>verifyStructure(sql.slice(0,-12))));
+test('reject unclosed literal',()=>assert.throws(()=>statements("SELECT 'abc;")));
+test('reject changed permissions even if structure valid',()=>assert.throws(()=>verifyCanonical(sql.replace(' TO civilization_auth_epoch_approver_v1;',()=> ' TO civilization_auth_epoch_consumer_v1;'))));
+test('reject exact original R1 SQL from failed payload',()=>{const old=fs.readFileSync(new URL('auth-epoch-authority.r1-invalid.sql',import.meta.url),'utf8');assert.throws(()=>verifyStructure(old));assert.throws(()=>verifyCanonical(old))});
