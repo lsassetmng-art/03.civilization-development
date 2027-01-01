@@ -1,0 +1,23 @@
+// Independent anonymous approval. No identity proof, session revocation or account recovery here.
+import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {cookieValue,EPOCH_COOKIE} from '../growth-applied-delivery-package-e-auth-owner-http-v1/browser-epoch.mjs';
+import {createEpochApprovalAuthority} from '../growth-applied-delivery-package-e-auth-epoch-authority-v1/epoch-cookie-owner.mjs';
+import {createEntryProofVerifier} from './entry-proof.mjs';
+const SESSION='__Host-civilization_auth_session_v1';
+export const CHALLENGE_COOKIE='__Host-civilization_auth_entry_v1';
+const need=x=>{if(!x)throw Error('AUTH_PUBLIC_ENTRY_HOLD')};
+const opaque=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s)&&Buffer.from(s,'base64url').toString('base64url')===s;
+const headers=()=>new Headers({'Cache-Control':'private, no-store, max-age=0','Content-Type':'application/json; charset=utf-8','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"});
+const result=(status,code,cookies=[])=>{const h=headers();for(const c of cookies)h.append('Set-Cookie',c);return new Response(JSON.stringify({ok:status===200,code}),{status,headers:h})};
+const attrs='; Path=/; Secure; HttpOnly; SameSite=Strict';
+const clear=CHALLENGE_COOKIE+'=; Max-Age=0'+attrs;
+function anonymous(req,origin){need(req.method==='POST'&&new URL(req.url).origin===origin&&req.headers.get('origin')===origin&&req.headers.get('sec-fetch-site')==='same-origin'&&req.body===null&&cookieValue(req,SESSION)===null&&cookieValue(req,EPOCH_COOKIE)===null)}
+// The approver has no consumer key or DB role. Both phases consume a fresh distributed admission proof.
+export function createAnonymousEntryAuthority({origin,proofKey,challengeKey,admissionPort,approvalPort,clock=()=>Math.floor(Date.now()/1000)}){
+ need(Buffer.isBuffer(challengeKey)&&challengeKey.length===32&&Buffer.isBuffer(proofKey)&&proofKey.length===32&&!timingSafeEqual(challengeKey,proofKey)&&typeof admissionPort?.admit==='function');const k=Buffer.from(challengeKey),verify=createEntryProofVerifier({origin,proofKey,clock}),authority=createEpochApprovalAuthority({port:approvalPort});
+ const mac=(nonce,t,source)=>createHmac('sha256',k).update(JSON.stringify(['civilization-anonymous-entry-v1',origin,nonce,t,source])).digest();
+ async function admit(req,route){const proof=verify(req);need(proof.route===route&&await admissionPort.admit(proof)===true);anonymous(req,origin);return proof}
+ return Object.freeze({async challenge(req){const proof=await admit(req,'epoch_challenge');need(cookieValue(req,CHALLENGE_COOKIE)===null);const t=clock();need(Number.isSafeInteger(t)&&t>0&&t<=999999999999);const n=randomBytes(32).toString('base64url');const value=['v1',n,t,mac(n,t,proof.source).toString('base64url')].join('.');return CHALLENGE_COOKIE+'='+value+'; Max-Age=120'+attrs},async approve(req){const proof=await admit(req,'epoch_bootstrap');const v=cookieValue(req,CHALLENGE_COOKIE);need(typeof v==='string'&&v.length<=150);const [version,nonce,ts,sig,...extra]=v.split('.'),t=Number(ts),now=clock();need(version==='v1'&&opaque(nonce)&&/^[1-9][0-9]{0,11}$/.test(ts)&&opaque(sig)&&extra.length===0&&Number.isSafeInteger(now)&&now>=t&&now<t+120&&timingSafeEqual(mac(nonce,t,proof.source),Buffer.from(sig,'base64url')));const evidenceHash=createHash('sha256').update(JSON.stringify(['civilization-anonymous-entry-evidence-v1',origin,v])).digest('hex');const approvalSecret=await authority.approve({evidenceHash,mode:'first',previous:null});return Object.freeze({approvalSecret,mode:'first',previous:null})}})
+}
+// Private typed calls only. No browser-supplied approval, predecessor or recovery argument.
+export function createPublicEntryHttp({origin,approver,consumer}){need(typeof approver?.challenge==='function'&&typeof approver?.approve==='function'&&typeof consumer?.issueEpoch==='function');return Object.freeze({async dispatch(req){try{anonymous(req,origin);const u=new URL(req.url);need(!u.search&&!u.hash);if(u.pathname==='/api/civilization/auth/epoch/challenge')return result(200,'AUTH_ENTRY_CHALLENGE',[await approver.challenge(req)]);need(u.pathname==='/api/civilization/auth/epoch/bootstrap');const approval=await approver.approve(req);need(approval?.mode==='first'&&approval.previous===null&&opaque(approval.approvalSecret));const cookie=await consumer.issueEpoch({request:req,approvalSecret:approval.approvalSecret,mode:'first',previous:null});need(typeof cookie==='string'&&cookie.startsWith(EPOCH_COOKIE+'=v1.')&&!/[\r\n]/.test(cookie));return result(200,'AUTH_ENTRY_READY',[cookie,clear])}catch{return result(503,'AUTH_ENTRY_HOLD')}}})}

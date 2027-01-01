@@ -1,0 +1,13 @@
+// Separate entry proof contract. Existing v2 auth routes remain unchanged.
+import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {isIP} from 'node:net';
+const need=x=>{if(!x)throw Error('AUTH_PUBLIC_ENTRY_DENIED')};
+const paths=Object.freeze({'/api/civilization/auth/epoch/challenge':'epoch_challenge','/api/civilization/auth/epoch/bootstrap':'epoch_bootstrap'});
+export const ENTRY_PROOF='x-civilization-auth-entry-v1';
+const key=k=>Buffer.isBuffer(k)&&k.length===32;
+const hmac=(k,d,b)=>createHmac('sha256',k).update(d+'\0').update(b).digest('hex');
+function peer(p){need(typeof p==='string'&&p.length<=45&&!p.includes('%')&&isIP(p));if(isIP(p)===4)return 'v4:'+p;const ip=new URL('http://['+p+']/').hostname.slice(1,-1),m=/^::ffff:([a-f0-9]{1,4}):([a-f0-9]{1,4})$/.exec(ip);if(m){const a=parseInt(m[1],16),b=parseInt(m[2],16);return 'v4:'+[a>>8,a&255,b>>8,b&255].join('.')}return 'v6:'+ip}
+function validate(origin,k,clock){need(new URL(origin).origin===origin&&origin.startsWith('https://')&&key(k)&&typeof clock==='function')}
+const signature=(k,origin,target,t,s,n)=>hmac(k,'civilization-entry-proof-v1',JSON.stringify([origin,'POST',target,t,s,n]));
+export function createEntryProofVerifier({origin,proofKey,clock=()=>Math.floor(Date.now()/1000)}){validate(origin,proofKey,clock);const k=Buffer.from(proofKey);return req=>{const u=new URL(req.url),route=Object.hasOwn(paths,u.pathname)?paths[u.pathname]:null;need(req.method==='POST'&&u.origin===origin&&!u.search&&!u.hash&&route);const m=/^v1\.([1-9][0-9]{0,11})\.([a-f0-9]{64})\.([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(req.headers.get(ENTRY_PROOF)??'');need(m);const issued=Number(m[1]),n=clock();need(Number.isSafeInteger(n)&&issued>=n-30&&issued<=n+5&&timingSafeEqual(Buffer.from(m[4],'hex'),Buffer.from(signature(k,origin,u.pathname,issued,m[2],m[3]),'hex')));return Object.freeze({route,source:m[2],proof:createHash('sha256').update('civilization-entry-nonce-v1\0').update(m[3]).digest('hex'),issued})}}
+export function createEntryProofProducer({origin,proofKey,sourceKey,clock=()=>Math.floor(Date.now()/1000)}){validate(origin,proofKey,clock);need(key(sourceKey)&&!timingSafeEqual(proofKey,sourceKey));const p=Buffer.from(proofKey),s=Buffer.from(sourceKey);return Object.freeze({mint({method,target,peerAddress}){need(method==='POST'&&Object.hasOwn(paths,target));const t=clock();need(Number.isSafeInteger(t)&&t>0&&t<=999999999999);const source=hmac(s,'civilization-ingress-source-v2',peer(peerAddress)),nonce=randomBytes(32).toString('hex');return `v1.${t}.${source}.${nonce}.${signature(p,origin,target,t,source,nonce)}`}})}
