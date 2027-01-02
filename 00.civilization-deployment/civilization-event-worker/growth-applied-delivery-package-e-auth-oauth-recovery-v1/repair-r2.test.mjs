@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createHash} from 'node:crypto';
+import {createOAuthRecoveryApprovalPgPort,createOAuthRecoveryConsumePgPort} from './oauth-recovery-pg.mjs';
+const read=p=>fs.readFileSync(new URL(p,import.meta.url),'utf8');
+const port=read('./oauth-recovery-pg.mjs'), revoke='civilization_auth.revoke_oauth_binding_v1(uuid,uuid,text,uuid)';
+const pattern="p.prosecdef=(e.sig<>'"+revoke+"')";
+const catalog=JSON.parse(port.match(/^const dependencies=(.*);$/m)[1]);
+const files=['../growth-applied-delivery-package-e-auth-password-recovery-v1/auth-password-recovery.sql','../final-next/auth-recovery-boundary.sql','../auth-atomic-owner.sql','../oauth-session.sql','./auth-oauth-recovery.sql'];
+test('all seven catalog pins match exact SQL body and declared security mode',()=>{
+ assert.equal(catalog.length,7);assert.ok(port.includes(pattern));let invokers=0;
+ for(const [sig,owner,pin] of catalog){const name=sig.split('(')[0];const matches=files.flatMap(f=>[...read(f).matchAll(/CREATE(?: OR REPLACE)? FUNCTION\s+([\w.]+)\([\s\S]*?\$f\$([\s\S]*?)\$f\$;/g)].filter(m=>m[1]===name));assert.equal(matches.length,1,name);const [ddl,,body]=matches[0];assert.equal(createHash('md5').update(body).digest('hex'),pin,name);const invoker=ddl.split('AS $f$')[0].includes('SECURITY INVOKER');assert.equal(invoker,sig===revoke,name);assert.ok(invoker||ddl.split('AS $f$')[0].includes('SECURITY DEFINER'),name);if(invoker)invokers++;assert.ok(owner.startsWith('civilization_auth'));}assert.equal(invokers,1);
+});
+const config={host:'localhost',port:5432,database:'r37e_flow',user:'r37e_test_login',password:'fixture',ca:'fixture'};
+const h='a'.repeat(64), approval={provider:'google',subjectHash:h,evidenceHash:h,approvalHash:h,verifiedAt:'2027-01-02T00:00:00.000Z',purpose:'signup',epoch:h,attempt:h},consume={approvalHash:h,correlation:'12345678-1234-1234-1234-123456789abc'};
+function client({value=false,change=null}={}){const log=[];class Client{on(){} async connect(){} async end(){} async query(q,args){log.push(q);const rows=v=>({rows:[{value:v}]});if(q.startsWith('SELECT pg_backend_pid'))return {rows:[{pid:1,xid:'1',ok:true}]};if(q.includes('JOIN unnest($1::text[],$2::text[],$3::text[])')){assert.ok(q.includes(pattern));assert.deepEqual(args[0],catalog.map(d=>d[0]));assert.deepEqual(args[1],catalog.map(d=>d[1]));assert.deepEqual(args[2],catalog.map(d=>d[2]));const records=catalog.map(([sig,owner,pin])=>({sig,owner,pin,definer:sig!==revoke}));if(change)change(records);return rows(records.every((r,i)=>r.sig===catalog[i][0]&&r.owner===catalog[i][1]&&r.pin===catalog[i][2]&&r.definer===(r.sig!==revoke)));}if(q.startsWith('SELECT civilization_auth.approve_oauth_recovery_v3')||q.startsWith('SELECT civilization_auth.consume_oauth_recovery_v3'))return rows(value);if(q.startsWith('SELECT'))return rows(true);return {command:q.split(' ')[0]};}}return {Client,log}}
+test('valid catalog: foreign signup denial remains false and commits',async()=>{const {Client,log}=client();assert.equal(await createOAuthRecoveryApprovalPgPort(config,Client).approve(approval),false);assert.ok(log.includes('COMMIT'));assert.ok(!log.includes('ROLLBACK'))});
+test('valid catalog: approval true',async()=>{const {Client}=client({value:true});assert.equal(await createOAuthRecoveryApprovalPgPort(config,Client).approve(approval),true)});
+test('valid catalog: consume registered',async()=>{const {Client}=client({value:'registered'});assert.equal(await createOAuthRecoveryConsumePgPort(config,Client).consume(consume),'registered')});
+for(const [name,change] of [['revocation changed to definer',rs=>rs.find(r=>r.sig===revoke).definer=true],['other function changed to invoker',rs=>rs[0].definer=false],['body pin changed',rs=>rs[0].pin='0'.repeat(32)],['owner changed',rs=>rs[0].owner='wrong']])test(name+' fails closed before business SQL',async()=>{const {Client,log}=client({change});await assert.rejects(createOAuthRecoveryApprovalPgPort(config,Client).approve(approval),/AUTH_OAUTH_RECOVERY_PG_HOLD/);assert.ok(log.includes('ROLLBACK'));assert.ok(!log.includes('COMMIT'));assert.ok(!log.some(q=>q.startsWith('SELECT civilization_auth.approve_oauth_recovery_v3')))});
